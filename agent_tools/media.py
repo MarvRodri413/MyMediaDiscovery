@@ -1,0 +1,144 @@
+"""One JSON command-line interface over the existing movie data functions.
+
+Run from the project root: python -m agent_tools.media --help
+Command descriptions and examples for the agent live in agent/tools.yaml.
+"""
+
+import argparse
+import json
+import sqlite3
+import sys
+from dataclasses import asdict, is_dataclass
+from pathlib import Path
+
+from media_data_sources.local_movie_store import (
+    DEFAULT_DB_PATH, get_local_movie, query_local_movies, upsert_movies,
+)
+from media_data_sources.media_filtering_rules import filter_movies
+from media_data_sources.tmdb_api_client import TMDBClient, TMDBError
+from models import Movie, MovieFilters, MoviePage
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # Keep argument failures machine-readable, just like operation failures.
+        raise ValueError(message)
+
+
+def _filters(value: str) -> MovieFilters:
+    try:
+        data = json.loads(value)
+        if not isinstance(data, dict):
+            raise ValueError("--filters must be a JSON object")
+        return MovieFilters(**data)
+    except (ValueError, TypeError) as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = _Parser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    search = commands.add_parser("search", help="Search TMDB by title")
+    search.add_argument("--title", required=True)
+    search.add_argument("--year", type=int)
+
+    discover = commands.add_parser("discover", help="Discover TMDB candidates with combined filters")
+    local = commands.add_parser("local", help="Query the local movie cache")
+    local.add_argument("--title", help="Optional literal title substring")
+
+    details = commands.add_parser("details", help="Get full metadata by TMDB ID")
+    details.add_argument("--tmdb-id", required=True, type=int)
+    details.add_argument("--source", choices=("tmdb", "local"), default="tmdb")
+
+    commands.add_parser("genres", help="List TMDB movie genre IDs and names")
+    seed = commands.add_parser("seed", help="Get TMDB candidates related to one movie")
+    seed.add_argument("--tmdb-id", required=True, type=int)
+
+    filtering = commands.add_parser("filter", help="Apply hard filters to saved movie JSON")
+    filtering.add_argument("--input", required=True, help="JSON file path, or - for stdin")
+    filtering.add_argument("--exclude-ids", nargs="*", type=int, default=[])
+
+    for command in (discover, local, filtering):
+        command.add_argument("--filters", type=_filters, default="{}", help="MovieFilters as JSON")
+    for command in (search, discover, local, seed):
+        command.add_argument("--page", type=int, default=1)
+    for command in (search, discover, details, seed):
+        command.add_argument("--cache", action="store_true", help="Save fetched movies in SQLite")
+    for command in (search, discover, local, details, seed):
+        command.add_argument("--db", type=Path, default=DEFAULT_DB_PATH, help="SQLite file path")
+    return parser
+
+
+def _read_movies(input_path: str) -> list[Movie]:
+    if input_path == "-":
+        data = json.load(sys.stdin)
+    else:
+        with Path(input_path).open(encoding="utf-8") as source:
+            data = json.load(source)
+    if isinstance(data, dict) and "ok" in data:
+        if data["ok"] is not True:
+            raise ValueError("Input contains a failed tool result")
+        data = data["data"]
+    if isinstance(data, dict) and "movies" in data:
+        data = data["movies"]
+    if isinstance(data, dict):
+        data = [data]
+    if not isinstance(data, list):
+        raise ValueError("Input must contain a Movie, a movie array, or a MoviePage")
+    movies = []
+    for item in data:
+        if not isinstance(item, dict):
+            raise ValueError("Each movie must be a JSON object")
+        fields = dict(item)
+        if fields.pop("media_type", "movie") != "movie":
+            raise ValueError("Only movies are supported")
+        movies.append(Movie(**fields))
+    return movies
+
+
+def _execute(args):
+    if args.command == "local":
+        return query_local_movies(args.db, args.filters, title=args.title, page=args.page)
+    if args.command == "filter":
+        return filter_movies(_read_movies(args.input), args.filters, args.exclude_ids)
+    if args.command == "details" and args.source == "local":
+        if args.cache:
+            raise ValueError("--cache applies only to fetched TMDB results")
+        return get_local_movie(args.db, args.tmdb_id)
+
+    client = TMDBClient()
+    try:
+        if args.command == "search":
+            result = client.search_movies(args.title, year=args.year, page=args.page)
+        elif args.command == "discover":
+            result = client.discover_movies(args.filters, page=args.page)
+        elif args.command == "details":
+            result = client.get_movie_details(args.tmdb_id)
+        elif args.command == "genres":
+            result = client.list_movie_genres()
+        else:
+            result = client.get_seed_recommendations(args.tmdb_id, page=args.page)
+    finally:
+        client.close()
+    if getattr(args, "cache", False):
+        movies = result.movies if isinstance(result, MoviePage) else [result]
+        upsert_movies(args.db, movies)
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        result = _execute(build_parser().parse_args(argv))
+    except (ValueError, TypeError, KeyError, OSError, sqlite3.Error, TMDBError) as error:
+        details = {"type": type(error).__name__, "message": str(error)}
+        if isinstance(error, TMDBError):
+            details["status_code"] = error.status_code
+        print(json.dumps({"ok": False, "error": details}))
+        return 2 if isinstance(error, (ValueError, TypeError, KeyError)) else 1
+    data = asdict(result) if is_dataclass(result) else result
+    print(json.dumps({"ok": True, "data": data}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,2 +1,92 @@
 # MyMediaDiscovery
-Our application uses the users media preferences to recommend new shows, movies, books, etc. The recommendations are based on ratings, genre, language, year production, and time commitment. 
+Our application uses the users media preferences to recommend new shows, movies, books, etc. The recommendations are based on ratings, genre, language, year production, and time commitment.
+
+## Native function tools
+
+`agent_tools/native_tools.py` exposes the movie data functions for Ollama function
+calling. `TOOLS` contains JSON schemas with descriptions and argument definitions;
+`AVAILABLE_TOOLS` maps the same names to callable Python wrappers. The wrappers
+convert dictionaries into the shared models and return JSON-compatible results.
+No shell commands, temporary files, model requests, or agent loop are required
+inside these wrappers.
+
+The available names are `search_movies`, `discover_movies`, `get_movie_details`,
+`list_movie_genres`, `get_seed_recommendations`, `query_local_movies`, and
+`filter_movies`. Discovery/local/filter tools accept the `MovieFilters` fields
+directly as named arguments, such as `max_runtime_minutes=100`. The wrappers
+construct `MovieFilters` internally. Filtering takes the `movies` array from a
+previous result, or a list containing detail results. Preserve retrieved metadata
+rather than asking the model to reconstruct it.
+
+Unspecified filter fields may be omitted or set to JSON `null` (Python `None`).
+Date, runtime, language, and rating limits are then unrestricted. Null genre
+lists become empty lists; matching mode defaults to `any` and `include_adult`
+defaults to `false`. A missing preference does not require that movie metadata
+field to be present. Actual limits, when supplied, are still validated/enforced.
+
+The harness owner can pass `TOOLS` to the Ollama SDK or HTTP API. For example,
+with the Python `ollama` SDK installed and local Ollama running:
+
+```python
+import json
+from ollama import chat
+from agent_tools.native_tools import TOOLS, AVAILABLE_TOOLS
+
+messages = [{"role": "user", "content": "Find English-language comedy candidates."}]
+response = chat(model="qwen3:8b", messages=messages, tools=TOOLS, think=False)
+messages.append(response.message)
+for call in response.message.tool_calls or []:
+    result = AVAILABLE_TOOLS[call.function.name](**call.function.arguments)
+    messages.append({
+        "role": "tool",
+        "tool_name": call.function.name,
+        "content": json.dumps(result),
+    })
+```
+
+This illustrates one tool-call turn. The harness owner handles tool errors,
+repeats model requests with the accumulated messages, and decides when to stop.
+The registry does not automatically modify mini-swe-agent's default bash tool.
+Remote tools load `TMDB_API_KEY` only when called. Local query/filter tools need
+no API credentials. Optional `cache=True` saves remote metadata in the local
+SQLite cache; local cache misses do not automatically trigger TMDB requests.
+
+## Optional command-line interface
+
+The current tools support movies. Activate the project virtual environment and
+run commands from the project root. Copy `.env.example` to `.env` and supply your
+`TMDB_API_KEY` for remote requests; keep the real `.env` out of Git.
+
+`agent_tools/media.py` consolidates the former `find_media.py`,
+`get_media_details.py`, and `media_filter.py` entry points. It parses inputs,
+calls the existing data-layer functions, and prints JSON. Retrieval, storage,
+and filtering logic remain in `media_data_sources/`.
+
+```bash
+python -m agent_tools.media --help
+python -m agent_tools.media search --title "The Matrix" --year 1999 --cache
+python -m agent_tools.media details --tmdb-id 603 --cache
+python -m agent_tools.media local --filters '{"max_runtime_minutes":140}'
+```
+
+The optional shell-command catalog in `agent/tools.yaml` documents the CLI
+commands and JSON filter fields. Native function calling uses the schemas in
+`agent_tools/native_tools.py` directly; it does not load the shell catalog.
+
+Remote results are cached only with `--cache`. SQLite storage is created on first
+use at `data/local/media.sqlite3` and is ignored by Git. Use `--db` to select another
+local database. The tools do not automatically switch sources or relax filters;
+the agent chooses its next action based on results and warnings.
+
+Successful commands return `{"ok": true, "data": ...}`. Failures return
+`{"ok": false, "error": ...}` with a nonzero exit code. `--help` prints ordinary
+help text. To pass candidates between separate shell invocations:
+
+```bash
+python -m agent_tools.media discover --filters '{"include_genre_ids":[35]}' > /tmp/candidates.json
+python -m agent_tools.media filter --input /tmp/candidates.json --filters '{"include_genre_ids":[35]}'
+```
+
+List results can omit runtime. Fetch details for relevant candidates before
+applying runtime constraints; `details --cache` saves that additional metadata.
+MovieLens ingestion and the recommendation/ranking loop remain separate work.

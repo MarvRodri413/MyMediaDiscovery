@@ -1,0 +1,171 @@
+"""CLI handoffs, catalog examples, and launcher wiring without a running LLM."""
+
+import io
+import json
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from dataclasses import asdict, replace
+from pathlib import Path
+from unittest.mock import patch
+
+import yaml
+
+from agent_tools.media import build_parser, main
+from media_data_sources.local_movie_store import get_local_movie, upsert_movies
+from media_data_sources.tmdb_api_client import TMDBError
+from models import Movie, MovieFilters, MoviePage
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+class MediaCLITests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.db = self.root / "media.sqlite3"
+        self.movie = Movie(tmdb_id=603, title="Example", adult=False, runtime_minutes=95)
+
+    def invoke(self, args, stdin=""):
+        output = io.StringIO()
+        with redirect_stdout(output), patch("sys.stdin", io.StringIO(stdin)):
+            status = main(args)
+        return status, json.loads(output.getvalue())
+
+    def test_remote_search_caches_only_when_requested(self):
+        page = MoviePage([self.movie], source="tmdb", applied_filters=MovieFilters())
+        with patch("agent_tools.media.TMDBClient") as constructor:
+            client = constructor.return_value
+            client.search_movies.return_value = page
+            args = ["search", "--title", "Example", "--year", "2020", "--db", str(self.db)]
+            status, result = self.invoke(args)
+            self.assertEqual(status, 0)
+            self.assertTrue(result["ok"])
+            self.assertFalse(self.db.exists())
+            status, result = self.invoke([*args, "--cache"])
+            self.assertEqual(status, 0)
+            self.assertEqual(get_local_movie(self.db, 603), self.movie)
+            client.search_movies.assert_called_with("Example", year=2020, page=1)
+            self.assertEqual(client.close.call_count, 2)
+
+    def test_other_remote_subcommands_delegate_to_existing_client(self):
+        page = MoviePage([self.movie], source="tmdb", applied_filters=MovieFilters())
+        with patch("agent_tools.media.TMDBClient") as constructor:
+            client = constructor.return_value
+            client.discover_movies.return_value = page
+            client.get_movie_details.return_value = self.movie
+            client.get_seed_recommendations.return_value = page
+            client.list_movie_genres.return_value = {35: "Comedy"}
+            status, _ = self.invoke(["discover", "--filters", '{"include_genre_ids":[35]}'])
+            self.assertEqual(status, 0)
+            client.discover_movies.assert_called_once_with(MovieFilters(include_genre_ids=[35]), page=1)
+            status, details = self.invoke(["details", "--tmdb-id", "603"])
+            self.assertEqual(status, 0)
+            self.assertEqual(details["data"]["runtime_minutes"], 95)
+            status, _ = self.invoke(["seed", "--tmdb-id", "603", "--page", "2"])
+            self.assertEqual(status, 0)
+            client.get_seed_recommendations.assert_called_once_with(603, page=2)
+            status, genres = self.invoke(["genres"])
+            self.assertEqual(status, 0)
+            self.assertEqual(genres["data"], {"35": "Comedy"})
+            self.assertEqual(client.close.call_count, 4)
+
+    def test_local_commands_do_not_construct_tmdb_client(self):
+        upsert_movies(self.db, [self.movie])
+        with patch("agent_tools.media.TMDBClient") as constructor:
+            status, result = self.invoke([
+                "local", "--db", str(self.db), "--filters", '{"max_runtime_minutes":100}',
+            ])
+            self.assertEqual(status, 0)
+            self.assertEqual(result["data"]["movies"][0]["tmdb_id"], 603)
+            status, details = self.invoke([
+                "details", "--source", "local", "--tmdb-id", "999", "--db", str(self.db),
+            ])
+            self.assertEqual(status, 0)
+            self.assertIsNone(details["data"])
+            constructor.assert_not_called()
+
+    def test_filter_accepts_saved_command_output(self):
+        page = MoviePage(
+            [self.movie, replace(self.movie, tmdb_id=2, runtime_minutes=None),
+             self.movie, replace(self.movie, tmdb_id=3)],
+            source="tmdb", applied_filters=MovieFilters(),
+        )
+        path = self.root / "candidates.json"
+        path.write_text(json.dumps({"ok": True, "data": asdict(page)}))
+        status, result = self.invoke([
+            "filter", "--input", str(path), "--filters", '{"max_runtime_minutes":100}',
+            "--exclude-ids", "3",
+        ])
+        self.assertEqual(status, 0)
+        self.assertEqual([m["tmdb_id"] for m in result["data"]["eligible_movies"]], [603])
+        self.assertEqual([r["reasons"] for r in result["data"]["rejected_movies"]], [
+            ["missing_runtime"], ["duplicate_id"], ["excluded_id"],
+        ])
+
+    def test_filter_accepts_stdin_movie_arrays_and_single_details(self):
+        for payload in ([asdict(self.movie)], asdict(self.movie),
+                        {"ok": True, "data": asdict(self.movie)}):
+            with self.subTest(payload=payload):
+                status, result = self.invoke(["filter", "--input", "-"], json.dumps(payload))
+                self.assertEqual(status, 0)
+                self.assertEqual(result["data"]["eligible_movies"][0]["tmdb_id"], 603)
+
+    def test_bad_arguments_and_failed_inputs_return_json_errors(self):
+        calls = [
+            (["search"], ""),
+            (["unknown-command"], ""),
+            (["discover", "--filters", "[]"], ""),
+            (["discover", "--filters", '{"min_vote_average":11}'], ""),
+            (["discover", "--filters", '{"unknown":true}'], ""),
+            (["filter", "--input", "-"], '{"ok":false,"error":{}}'),
+            (["filter", "--input", "-"], "not json"),
+            (["details", "--tmdb-id", "603", "--source", "local", "--cache"], ""),
+        ]
+        with patch("agent_tools.media.TMDBClient") as constructor:
+            for args, payload in calls:
+                with self.subTest(args=args):
+                    status, result = self.invoke(args, payload)
+                    self.assertEqual(status, 2)
+                    self.assertFalse(result["ok"])
+                    self.assertIn("message", result["error"])
+            constructor.assert_not_called()
+
+    def test_service_error_is_json_and_session_is_closed(self):
+        with patch("agent_tools.media.TMDBClient") as constructor:
+            client = constructor.return_value
+            client.get_movie_details.side_effect = TMDBError("TMDB authentication failed", 401)
+            status, result = self.invoke(["details", "--tmdb-id", "603"])
+            self.assertEqual(status, 1)
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["error"]["status_code"], 401)
+            client.close.assert_called_once()
+
+    def test_catalog_examples_and_flags_match_cli(self):
+        catalog = yaml.safe_load((PROJECT_ROOT / "agent" / "tools.yaml").read_text())
+        parser = build_parser()
+        commands = next(action for action in parser._actions if action.dest == "command").choices
+        self.assertEqual(set(commands), {tool["name"] for tool in catalog["tools"]})
+        for tool in catalog["tools"]:
+            with self.subTest(tool=tool["name"]):
+                words = shlex.split(tool["example"])
+                self.assertEqual(words[:3], ["python", "-m", "agent_tools.media"])
+                args = parser.parse_args(words[3:])
+                self.assertEqual(args.command, tool["name"])
+                for flag in tool["arguments"]:
+                    self.assertIn(flag, commands[tool["name"]]._option_string_actions)
+
+    def test_module_is_executable_with_no_tmdb_key_for_local_lookup(self):
+        result = subprocess.run([
+            sys.executable, "-m", "agent_tools.media", "details", "--source", "local",
+            "--tmdb-id", "603", "--db", str(self.db),
+        ], cwd=PROJECT_ROOT, capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(result.stdout), {"ok": True, "data": None})
+
+
+if __name__ == "__main__":
+    unittest.main()

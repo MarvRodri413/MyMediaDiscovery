@@ -1,0 +1,117 @@
+# Optional shell-command catalog; this is not an Ollama function schema.
+# Native JSON schemas and Python handlers are in agent_tools/native_tools.py.
+version: 1
+entrypoint: python -m agent_tools.media
+working_directory: project root, containing run_mini.sh
+
+conventions:
+  help: python -m agent_tools.media --help
+  command_help: python -m agent_tools.media discover --help
+  authentication: TMDB commands read TMDB_API_KEY from the environment or project .env; never pass or display the key.
+  success: '{"ok": true, "data": <result>}'
+  failure: '{"ok": false, "error": {"type": "...", "message": "..."}}'
+  exit_codes: {0: success, 1: service_or_storage_failure, 2: invalid_input}
+  help_output: --help prints ordinary help text instead of JSON.
+  database: data/local/media.sqlite3 by default; --db overrides it. Relative paths resolve from the project root.
+  cache: Remote results are saved only when --cache is supplied. Local operations create missing SQLite storage.
+  null_filters: Omit unspecified filter fields or use JSON null. Date/runtime/language/rating limits are then unrestricted; genre lists become [], matching mode defaults to any, and include_adult defaults to false.
+  page: A positive integer, default 1; TMDB pages are limited to 500. Use has_more to decide whether to fetch another page.
+  details: List results can omit runtime. Fetch details for candidates requiring runtime validation; do not invent missing metadata.
+  workflow: Discover candidates, fetch necessary details, apply hard filters to a candidate batch, then rank eligible movies.
+  memory: Shell invocations do not share Python variables. Save JSON to a file or pass it through stdin for later commands.
+
+# These keys are accepted inside the --filters JSON object.
+filter_fields:
+  include_genre_ids: 'Optional integer array; default []. Get IDs with genres.'
+  exclude_genre_ids: 'Optional integer array; default []. Exclude movies having any listed genre.'
+  genre_match: 'any (default) means OR; all means AND for included genres.'
+  release_date_from: 'Optional inclusive primary release date, YYYY-MM-DD.'
+  release_date_to: 'Optional inclusive primary release date, YYYY-MM-DD.'
+  max_runtime_minutes: 'Optional positive integer; missing runtime cannot satisfy this constraint.'
+  original_language: 'Optional lowercase two-letter original-language code, such as en. This does not control translation.'
+  min_vote_average: 'Optional TMDB user rating threshold, 0-10.'
+  min_vote_count: 'Optional nonnegative minimum number of TMDB ratings.'
+  include_adult: 'Boolean, default false. Unknown adult status is ineligible when false.'
+
+tools:
+  - name: search
+    description: Resolve a title into possible TMDB movie matches; let the user or agent disambiguate versions.
+    arguments:
+      --title: Required title string.
+      --year: Optional primary release year.
+      --page: Optional page number.
+      --cache: Optional flag to save returned movies.
+      --db: Optional database path used with --cache.
+    output: MoviePage with movies, source, page, has_more, applied_filters, warnings.
+    example: >-
+      python -m agent_tools.media search --title "The Matrix" --year 1999 --cache
+
+  - name: discover
+    description: Query TMDB using combined metadata filters. Returns candidates without automatic detail enrichment.
+    arguments:
+      --filters: Optional JSON object using filter_fields; default '{}'.
+      --page: Optional page number.
+      --cache: Optional flag to save returned movies.
+      --db: Optional database path used with --cache.
+    output: MoviePage. applied_filters reports upstream constraints; the records may still lack runtime.
+    example: >-
+      python -m agent_tools.media discover --filters '{"include_genre_ids":[35],"max_runtime_minutes":100,"original_language":"en"}' --cache
+
+  - name: local
+    description: Query cached movies using SQL and shared eligibility checks. A miss only describes this local subset.
+    arguments:
+      --filters: Optional JSON object using filter_fields; default '{}'.
+      --title: Optional literal substring, using SQLite ASCII case-insensitive matching.
+      --page: Optional page number; 20 eligible movies per page.
+      --db: Optional database path.
+    output: MoviePage with source local. Records retain their original metadata provider.
+    example: >-
+      python -m agent_tools.media local --filters '{"max_runtime_minutes":100}'
+
+  - name: details
+    description: Read complete metadata from TMDB or one cached record from SQLite.
+    arguments:
+      --tmdb-id: Required integer movie ID.
+      --source: tmdb (default) or local. Local misses do not trigger remote requests.
+      --cache: Optional flag to save TMDB details; cannot be used with --source local.
+      --db: Optional database path for local reads or caching.
+    output: Movie; data is null for a local cache miss. Runtime zero or missing becomes null.
+    example: >-
+      python -m agent_tools.media details --tmdb-id 603 --cache
+
+  - name: genres
+    description: Fetch the official TMDB movie genre ID/name mapping.
+    arguments: {}
+    output: JSON object mapping genre IDs to names; JSON object keys are strings.
+    example: python -m agent_tools.media genres
+
+  - name: seed
+    description: Retrieve candidates related to a liked movie. Requested hard constraints must be applied separately.
+    arguments:
+      --tmdb-id: Required integer seed movie ID.
+      --page: Optional page number.
+      --cache: Optional flag to save returned movies.
+      --db: Optional database path used with --cache.
+    output: MoviePage with unfiltered seed candidates and a warning to apply constraints.
+    example: python -m agent_tools.media seed --tmdb-id 603 --cache
+
+  - name: filter
+    description: Apply hard constraints, watched/rejected ID exclusions, and deduplication to normalized candidate JSON.
+    arguments:
+      --input: Required JSON file path, or '-' for stdin. Paths resolve from the shell working directory.
+      --filters: Optional JSON object using filter_fields; default '{}'.
+      --exclude-ids: Optional space-separated integer IDs.
+    input: Movie object, array of Movies, or MoviePage. A successful command's full JSON envelope is also accepted. Each Movie requires tmdb_id and title; optional fields follow models.py. This does not accept raw TMDB API payloads.
+    output: FilterResult with eligible_movies and rejected_movies, each rejection containing movie and reasons.
+    example: >-
+      python -m agent_tools.media filter --input /tmp/candidates.json --filters '{"max_runtime_minutes":100}' --exclude-ids 603
+
+examples:
+  save_candidates: >-
+    python -m agent_tools.media discover --filters '{"include_genre_ids":[35]}' > /tmp/candidates.json
+  filter_saved_candidates: >-
+    python -m agent_tools.media filter --input /tmp/candidates.json --filters '{"include_genre_ids":[35]}'
+  enrich_one_candidate: >-
+    python -m agent_tools.media details --tmdb-id 603 --cache > /tmp/details.json
+  validate_details: >-
+    python -m agent_tools.media filter --input /tmp/details.json --filters '{"max_runtime_minutes":140}'

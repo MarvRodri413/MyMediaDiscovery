@@ -1,0 +1,177 @@
+"""Native tool schema contracts and dispatch into the existing movie data layer."""
+
+import inspect
+import json
+import tempfile
+import unittest
+from dataclasses import asdict, fields
+from pathlib import Path
+from unittest.mock import patch
+
+from jsonschema import Draft202012Validator, ValidationError
+
+from agent_tools import native_tools
+from media_data_sources.local_movie_store import get_local_movie, upsert_movies
+from media_data_sources.tmdb_api_client import TMDBError
+from models import Movie, MovieFilters, MoviePage
+
+try:
+    from ollama import ChatResponse, Tool
+except ImportError:
+    ChatResponse = Tool = None  # The registry itself also works with Ollama's HTTP API.
+
+
+class NativeToolTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.db = Path(directory.name) / "media.sqlite3"
+        path_patch = patch.object(native_tools, "DEFAULT_DB_PATH", self.db)
+        path_patch.start()
+        self.addCleanup(path_patch.stop)
+        self.movie = Movie(
+            tmdb_id=603, title="Example", genre_ids=[35], adult=False,
+            runtime_minutes=95, original_language="en",
+        )
+        self.page = MoviePage([self.movie], source="tmdb", applied_filters=MovieFilters())
+        self.schemas = {tool["function"]["name"]: tool["function"]["parameters"]
+                        for tool in native_tools.TOOLS}
+
+    def test_schemas_match_handlers_and_shared_filter_fields(self):
+        self.assertEqual(set(self.schemas), set(native_tools.AVAILABLE_TOOLS))
+        filter_fields = {field.name for field in fields(MovieFilters)}
+        self.assertEqual(filter_fields, set(native_tools.FILTER_SCHEMA["properties"]))
+        self.assertEqual({field.name for field in fields(Movie)},
+                         set(native_tools.MOVIE_SCHEMA["properties"]))
+        for name, schema in self.schemas.items():
+            with self.subTest(name=name):
+                Draft202012Validator.check_schema(schema)
+                signature = inspect.signature(native_tools.AVAILABLE_TOOLS[name])
+                signature.bind(**{key: None for key in schema["properties"]})
+        json.dumps(native_tools.TOOLS)
+
+    @unittest.skipIf(Tool is None, "Ollama SDK is optional for HTTP API users")
+    def test_installed_sdk_preserves_exposed_argument_names_and_descriptions(self):
+        for schema in native_tools.TOOLS:
+            with self.subTest(name=schema["function"]["name"]):
+                outgoing = Tool.model_validate(schema).model_dump(exclude_none=True)
+                expected = schema["function"]["parameters"]
+                actual = outgoing["function"]["parameters"]
+                self.assertEqual(set(actual["properties"]), set(expected["properties"]))
+                for field in native_tools.FILTER_SCHEMA["properties"]:
+                    if field in actual["properties"]:
+                        self.assertEqual(actual["properties"][field]["description"],
+                                         expected["properties"][field]["description"])
+                if schema["function"]["name"] == "filter_movies":
+                    self.assertEqual(actual["properties"]["movies"]["items"], native_tools.MOVIE_SCHEMA)
+
+    def test_discovery_constructs_filters_and_returns_json_ready_page(self):
+        arguments = {
+            "include_genre_ids": [35], "genre_match": "any",
+            "max_runtime_minutes": 100, "original_language": "en", "page": 2,
+        }
+        Draft202012Validator(self.schemas["discover_movies"]).validate(arguments)
+        with patch.object(native_tools, "TMDBClient") as factory:
+            client = factory.return_value
+            client.discover_movies.return_value = self.page
+            result = native_tools.AVAILABLE_TOOLS["discover_movies"](**arguments)
+            client.discover_movies.assert_called_once_with(MovieFilters(
+                include_genre_ids=[35], max_runtime_minutes=100, original_language="en",
+            ), page=2)
+            client.close.assert_called_once()
+        self.assertEqual(json.loads(json.dumps(result))["movies"][0]["tmdb_id"], 603)
+        self.assertFalse(self.db.exists())
+
+    @unittest.skipIf(ChatResponse is None, "Ollama SDK is optional for HTTP API users")
+    def test_ollama_tool_call_dispatches_through_registry(self):
+        response = ChatResponse.model_validate({
+            "model": "qwen3:8b", "done": True,
+            "message": {"role": "assistant", "content": "", "tool_calls": [{
+                "function": {"name": "get_movie_details", "arguments": {"tmdb_id": 603}},
+            }]},
+        })
+        call = response.message.tool_calls[0]
+        with patch.object(native_tools, "TMDBClient") as factory:
+            factory.return_value.get_movie_details.return_value = self.movie
+            result = native_tools.AVAILABLE_TOOLS[call.function.name](**call.function.arguments)
+        message = {"role": "tool", "tool_name": call.function.name, "content": json.dumps(result)}
+        self.assertEqual(json.loads(message["content"])["runtime_minutes"], 95)
+
+    def test_remote_wrappers_preserve_arguments_and_cache_only_when_requested(self):
+        with patch.object(native_tools, "TMDBClient") as factory:
+            client = factory.return_value
+            client.search_movies.return_value = self.page
+            client.get_movie_details.return_value = self.movie
+            client.list_movie_genres.return_value = {35: "Comedy"}
+            client.get_seed_recommendations.return_value = self.page
+            native_tools.search_movies("Example", year=2020, page=2)
+            client.search_movies.assert_called_once_with("Example", year=2020, page=2)
+            self.assertFalse(self.db.exists())
+            native_tools.get_movie_details(603, cache=True)
+            self.assertEqual(get_local_movie(self.db, 603), self.movie)
+            self.assertEqual(native_tools.list_movie_genres(), {"35": "Comedy"})
+            native_tools.get_seed_recommendations(603, page=3)
+            client.get_seed_recommendations.assert_called_once_with(603, page=3)
+            self.assertEqual(client.close.call_count, 4)
+
+    def test_local_tools_need_no_tmdb_client_or_credentials(self):
+        upsert_movies(self.db, [self.movie])
+        with patch.object(native_tools, "TMDBClient") as factory:
+            result = native_tools.query_local_movies(max_runtime_minutes=100, title="exam")
+            self.assertEqual(result["movies"][0]["tmdb_id"], 603)
+            self.assertEqual(result["source"], "local")
+            self.assertEqual(native_tools.get_movie_details(603, source="local"), asdict(self.movie))
+            self.assertIsNone(native_tools.get_movie_details(999, source="local"))
+            factory.assert_not_called()
+
+    def test_filter_accepts_previous_tool_records_without_mutating_them(self):
+        movies = [asdict(self.movie), asdict(self.movie)]
+        original = json.dumps(movies)
+        result = native_tools.filter_movies(movies, max_runtime_minutes=100)
+        self.assertEqual(result["eligible_movies"], [asdict(self.movie)])
+        self.assertEqual(result["rejected_movies"][0]["reasons"], ["duplicate_id"])
+        self.assertEqual(json.dumps(movies), original)
+        result = native_tools.filter_movies(movies[:1], exclude_ids=[603])
+        self.assertEqual(result["rejected_movies"][0]["reasons"], ["excluded_id"])
+        with self.assertRaisesRegex(ValueError, "Only movies"):
+            native_tools.filter_movies([{**movies[0], "media_type": "tv"}])
+
+    def test_invalid_filters_fail_before_remote_requests(self):
+        with patch.object(native_tools, "TMDBClient") as factory:
+            with self.assertRaises(ValueError):
+                native_tools.discover_movies(max_runtime_minutes=0)
+            with self.assertRaises(TypeError):
+                native_tools.discover_movies(unknown_filter=True)
+            factory.assert_not_called()
+        with self.assertRaises(ValueError):
+            native_tools.get_movie_details(603, source="other")
+        with self.assertRaises(ValueError):
+            native_tools.get_movie_details(603, source="local", cache=True)
+
+    def test_schemas_reject_bad_model_arguments(self):
+        examples = [
+            ("search_movies", {}),
+            ("search_movies", {"title": "Example", "year": True}),
+            ("discover_movies", {"max_runtime_minutes": 0}),
+            ("discover_movies", {"filters": {}}),
+            ("discover_movies", {"original_language": "English"}),
+            ("get_movie_details", {"tmdb_id": 603, "source": "other"}),
+            ("get_seed_recommendations", {"tmdb_id": 603, "page": 501}),
+            ("filter_movies", {"movies": [{"title": "Missing ID"}]}),
+        ]
+        for name, arguments in examples:
+            with self.subTest(name=name, arguments=arguments), self.assertRaises(ValidationError):
+                Draft202012Validator(self.schemas[name]).validate(arguments)
+
+    def test_service_errors_propagate_to_harness_and_close_session(self):
+        with patch.object(native_tools, "TMDBClient") as factory:
+            client = factory.return_value
+            client.get_movie_details.side_effect = TMDBError("TMDB authentication failed", 401)
+            with self.assertRaises(TMDBError) as caught:
+                native_tools.get_movie_details(603)
+            self.assertEqual(caught.exception.status_code, 401)
+            client.close.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

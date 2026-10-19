@@ -218,3 +218,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Per-device movie cache/database and downloaded MovieLens source files
+data/local/
+data/movielens/
