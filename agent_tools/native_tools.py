@@ -16,6 +16,7 @@ from media_data_sources.local_movie_store import (
     upsert_movies,
 )
 from media_data_sources.media_filtering_rules import filter_movies as _filter_movies
+from media_data_sources.movie_genres import SUPPORTED_MOVIE_GENRES
 from media_data_sources.tmdb_api_client import TMDBClient
 from models import Movie, MovieFilters, MoviePage
 
@@ -55,8 +56,8 @@ def get_movie_details(tmdb_id: int, source: str = "tmdb", cache: bool = False) -
 
 
 def list_movie_genres() -> dict:
-    """Get official movie genre IDs and names; JSON object keys are strings."""
-    return {str(key): value for key, value in _remote("list_movie_genres").items()}
+    """List supported movie genre IDs and names offline; JSON keys are strings."""
+    return {str(key): value for key, value in SUPPORTED_MOVIE_GENRES.items()}
 
 
 def get_seed_recommendations(tmdb_id: int, page: int = 1, cache: bool = False) -> dict:
@@ -86,14 +87,20 @@ def filter_movies(movies: list[dict], exclude_ids: list[int] | None = None, **fi
     return asdict(_filter_movies(candidates, criteria, exclude_ids))
 
 
+_GENRE_OPTIONS = ", ".join(f"{genre_id}={name}" for genre_id, name in SUPPORTED_MOVIE_GENRES.items())
+
 FILTER_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
     "properties": {
-        "include_genre_ids": {"type": ["array", "null"], "items": {"type": "integer", "minimum": 1},
-                              "description": "Optional included genre IDs from list_movie_genres; omitted or null means []."},
-        "exclude_genre_ids": {"type": ["array", "null"], "items": {"type": "integer", "minimum": 1},
-                              "description": "Exclude movies containing any listed genre; omitted or null means []."},
+        "include_genre_ids": {"type": ["array", "null"], "uniqueItems": True,
+                              "items": {"type": "integer", "enum": list(SUPPORTED_MOVIE_GENRES)},
+                              "description": "Optional unique included genre IDs; omitted or null means []. "
+                                             f"Supported genres: {_GENRE_OPTIONS}."},
+        "exclude_genre_ids": {"type": ["array", "null"], "uniqueItems": True,
+                              "items": {"type": "integer", "enum": list(SUPPORTED_MOVIE_GENRES)},
+                              "description": "Exclude movies containing any listed genre; IDs must be unique. "
+                                             f"Omitted or null means []. Supported genres: {_GENRE_OPTIONS}."},
         "genre_match": {"type": ["string", "null"], "enum": ["any", "all", None], "default": "any",
                         "description": "Included genres use any=OR or all=AND; omitted or null means any."},
         "release_date_from": {"type": ["string", "null"], "format": "date",
@@ -171,7 +178,7 @@ TOOLS = [
                    "description": "Metadata source: tmdb (default) or local."},
         "cache": _CACHE,
     }, ["tmdb_id"]),
-    _tool("list_movie_genres", "Fetch official TMDB movie genre IDs mapped to names. Use these IDs for discovery.", {}),
+    _tool("list_movie_genres", "List supported TMDB movie genre IDs mapped to names from the offline catalog. Use these IDs for filters; no credentials are needed.", {}),
     _tool("get_seed_recommendations", "Get candidates related to a liked movie; requested hard filters must be applied separately.", {
         "tmdb_id": _ID, "page": _TMDB_PAGE, "cache": _CACHE,
     }, ["tmdb_id"]),

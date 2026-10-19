@@ -24,6 +24,13 @@ lists become empty lists; matching mode defaults to `any` and `include_adult`
 defaults to `false`. A missing preference does not require that movie metadata
 field to be present. Actual limits, when supplied, are still validated/enforced.
 
+Genre filters accept unique IDs from the checked-in supported movie catalog.
+The native `list_movie_genres` tool returns that catalog without credentials or
+network access; `TMDBClient.list_movie_genres()` remains the live upstream lookup.
+Tool schemas enumerate the supported IDs and include `uniqueItems`. Some Ollama
+Python SDK versions omit `uniqueItems` during serialization, so the descriptions
+also request unique selections and `MovieFilters` enforces them during execution.
+
 The harness owner can pass `TOOLS` to the Ollama SDK or HTTP API. For example,
 with the Python `ollama` SDK installed and local Ollama running:
 

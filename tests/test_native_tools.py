@@ -12,6 +12,7 @@ from jsonschema import Draft202012Validator, ValidationError
 
 from agent_tools import native_tools
 from media_data_sources.local_movie_store import get_local_movie, upsert_movies
+from media_data_sources.movie_genres import SUPPORTED_MOVIE_GENRES
 from media_data_sources.tmdb_api_client import TMDBError
 from models import Movie, MovieFilters, MoviePage
 
@@ -62,6 +63,11 @@ class NativeToolTests(unittest.TestCase):
                     if field in actual["properties"]:
                         self.assertEqual(actual["properties"][field]["description"],
                                          expected["properties"][field]["description"])
+                        if field in ("include_genre_ids", "exclude_genre_ids"):
+                            # The SDK preserves item enums and descriptions, but some
+                            # versions omit uniqueItems. MovieFilters enforces uniqueness.
+                            self.assertEqual(actual["properties"][field]["items"],
+                                             expected["properties"][field]["items"])
                 if schema["function"]["name"] == "filter_movies":
                     self.assertEqual(actual["properties"]["movies"]["items"], native_tools.MOVIE_SCHEMA)
 
@@ -102,17 +108,56 @@ class NativeToolTests(unittest.TestCase):
             client = factory.return_value
             client.search_movies.return_value = self.page
             client.get_movie_details.return_value = self.movie
-            client.list_movie_genres.return_value = {35: "Comedy"}
             client.get_seed_recommendations.return_value = self.page
             native_tools.search_movies("Example", year=2020, page=2)
             client.search_movies.assert_called_once_with("Example", year=2020, page=2)
             self.assertFalse(self.db.exists())
             native_tools.get_movie_details(603, cache=True)
             self.assertEqual(get_local_movie(self.db, 603), self.movie)
-            self.assertEqual(native_tools.list_movie_genres(), {"35": "Comedy"})
             native_tools.get_seed_recommendations(603, page=3)
             client.get_seed_recommendations.assert_called_once_with(603, page=3)
-            self.assertEqual(client.close.call_count, 4)
+            self.assertEqual(client.close.call_count, 3)
+
+    def test_genre_listing_uses_supported_catalog_without_credentials_or_services(self):
+        with patch.dict("os.environ", {}, clear=True), patch.object(
+            native_tools, "TMDBClient", side_effect=AssertionError("Genre listing must work offline")
+        ):
+            genres = native_tools.list_movie_genres()
+        self.assertEqual(genres, {str(key): value for key, value in SUPPORTED_MOVIE_GENRES.items()})
+        self.assertFalse(self.db.exists())
+
+    def test_genre_schemas_advertise_and_accept_supported_selections(self):
+        for name in ("discover_movies", "query_local_movies", "filter_movies"):
+            schema = self.schemas[name]
+            validator = Draft202012Validator(schema)
+            base = {"movies": []} if name == "filter_movies" else {}
+            validator.validate(base)
+            for field in ("include_genre_ids", "exclude_genre_ids"):
+                selection = schema["properties"][field]
+                self.assertEqual(set(selection["items"]["enum"]), set(SUPPORTED_MOVIE_GENRES))
+                self.assertTrue(selection["uniqueItems"])
+                for genre_id, genre_name in SUPPORTED_MOVIE_GENRES.items():
+                    self.assertIn(f"{genre_id}={genre_name}", selection["description"])
+                for ids in (None, [], [27, 80], list(SUPPORTED_MOVIE_GENRES)):
+                    with self.subTest(tool=name, field=field, ids=ids):
+                        validator.validate({**base, field: ids})
+                        MovieFilters(**{field: ids})
+
+    def test_genre_schemas_reject_unsupported_duplicate_or_mistyped_selections(self):
+        for name in ("discover_movies", "query_local_movies", "filter_movies"):
+            validator = Draft202012Validator(self.schemas[name])
+            base = {"movies": []} if name == "filter_movies" else {}
+            for field in ("include_genre_ids", "exclude_genre_ids"):
+                for ids in ([999999], [27, 27], ["horror"], [True]):
+                    with self.subTest(tool=name, field=field, ids=ids):
+                        with self.assertRaises(ValidationError):
+                            validator.validate({**base, field: ids})
+
+    def test_filter_schema_preserves_unrecognized_retrieved_genre_metadata(self):
+        movie = {**asdict(self.movie), "genre_ids": [35, 999999]}
+        arguments = {"movies": [movie], "include_genre_ids": [35]}
+        Draft202012Validator(self.schemas["filter_movies"]).validate(arguments)
+        self.assertEqual(native_tools.filter_movies(**arguments)["eligible_movies"], [movie])
 
     def test_local_tools_need_no_tmdb_client_or_credentials(self):
         upsert_movies(self.db, [self.movie])
