@@ -19,7 +19,7 @@ from models import Movie, MovieFilters, MoviePage
 
 
 class TMDBError(RuntimeError):
-    """A failed TMDB request with a safe message and optional HTTP status."""
+    """A TMDB configuration or request failure with a safe message."""
 
     def __init__(self, message: str, status_code: int | None = None):
         super().__init__(message)
@@ -52,7 +52,7 @@ class TMDBClient:
             load_dotenv(Path(__file__).resolve().parents[1] / ".env")
             api_key = os.getenv("TMDB_API_KEY")
         if not api_key or not api_key.strip():
-            raise ValueError("Set TMDB_API_KEY in the environment or project .env file")
+            raise TMDBError("Set TMDB_API_KEY in the environment or project .env file")
         self._api_key = api_key.strip()
         self._session = requests.Session()
         retries = Retry(

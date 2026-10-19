@@ -165,7 +165,7 @@ class TMDBClientTests(unittest.TestCase):
                 client.close()
             self.assertEqual(load_env.call_args.args[0], Path(__file__).resolve().parents[1] / ".env")
             with patch.dict(os.environ, {"TMDB_API_KEY": ""}):
-                with self.assertRaisesRegex(ValueError, "TMDB_API_KEY"):
+                with self.assertRaisesRegex(TMDBError, "TMDB_API_KEY"):
                     TMDBClient()
 
     def test_invalid_arguments_fail_before_http_calls(self):

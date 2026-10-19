@@ -63,6 +63,24 @@ class MediaFilteringTests(unittest.TestCase):
             "missing_original_language", "missing_vote_average", "missing_vote_count",
         ])
 
+    def test_contradictory_genre_filters_are_rejected(self):
+        for mode, included, excluded in (
+            ("any", [80], [80]),
+            ("all", [80], [80]),
+            ("all", [18, 80], [18]),
+            ("any", [18, 80], [18, 80]),
+        ):
+            with self.subTest(mode=mode, included=included, excluded=excluded):
+                with self.assertRaisesRegex(ValueError, "Contradictory genre filters"):
+                    MovieFilters(include_genre_ids=included, exclude_genre_ids=excluded, genre_match=mode)
+
+    def test_any_genre_matching_allows_partial_overlap_with_exclusions(self):
+        constraints = MovieFilters(include_genre_ids=[18, 80], exclude_genre_ids=[80], genre_match="any")
+        crime = replace(self.movie, tmdb_id=2, genre_ids=[80])
+        result = filter_movies([self.movie, crime], constraints)
+        self.assertEqual(result.eligible_movies, [self.movie])
+        self.assertEqual(result.rejected_movies[0].reasons, ["excluded_genre"])
+
     def test_unknown_genres_differ_from_known_empty_genres(self):
         constraints = MovieFilters(exclude_genre_ids=[27])
         unknown = replace(self.movie, genre_ids=None)

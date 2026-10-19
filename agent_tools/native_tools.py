@@ -98,10 +98,13 @@ FILTER_SCHEMA = {
         "include_genre_ids": {"type": ["array", "null"], "uniqueItems": True,
                               "items": {"type": "integer", "enum": list(SUPPORTED_MOVIE_GENRES)},
                               "description": "Optional unique included genre IDs; omitted or null means []. "
+                                             "Including a genre does not exclude other genres. "
                                              f"Supported genres: {_GENRE_OPTIONS}."},
         "exclude_genre_ids": {"type": ["array", "null"], "uniqueItems": True,
                               "items": {"type": "integer", "enum": list(SUPPORTED_MOVIE_GENRES)},
-                              "description": "Exclude movies containing any listed genre; IDs must be unique. "
+                              "description": "Only genres the user explicitly requested to avoid. "
+                                             "Exclude movies containing any listed genre; IDs must be unique. "
+                                             "Do not infer exclusions from included genres. "
                                              f"Omitted or null means []. Supported genres: {_GENRE_OPTIONS}."},
         "genre_match": {"type": ["string", "null"], "enum": ["any", "all", None], "default": "any",
                         "description": "Included genres use any=OR or all=AND; omitted or null means any."},

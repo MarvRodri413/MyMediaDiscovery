@@ -156,6 +156,7 @@ class MediaCLITests(unittest.TestCase):
             (["discover", "--filters", "[]"], ""),
             (["discover", "--filters", '{"min_vote_average":11}'], ""),
             (["discover", "--filters", '{"unknown":true}'], ""),
+            (["discover", "--filters", '{"include_genre_ids":[80],"exclude_genre_ids":[80]}'], ""),
             (["filter", "--input", "-"], '{"ok":false,"error":{}}'),
             (["filter", "--input", "-"], "not json"),
             (["details", "--tmdb-id", "603", "--source", "local", "--cache"], ""),

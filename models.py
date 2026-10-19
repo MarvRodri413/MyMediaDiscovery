@@ -45,6 +45,7 @@ class MovieFilters:
     empty lists. None matching mode becomes "any" and None adult option becomes
     False, preserving the default exclusion of adult movies.
     Genre selections must contain unique IDs from the supported movie catalog.
+    Exclusions must not make the included any/all genre requirement impossible.
     Date bounds and numeric limits are inclusive. Original language is an ISO
     language code, not the language used to display translated movie metadata.
     include_adult=False excludes adult movies; True permits either value.
@@ -74,6 +75,17 @@ class MovieFilters:
             self.genre_match = "any"
         if self.genre_match not in ("any", "all"):
             raise ValueError("genre_match must be 'any' or 'all'")
+
+        included = set(self.include_genre_ids)
+        excluded = set(self.exclude_genre_ids)
+        conflicts = included & excluded
+        if conflicts and (self.genre_match == "all" or included <= excluded):
+            raise ValueError(
+                "Contradictory genre filters: exclude_genre_ids makes "
+                f"include_genre_ids impossible with genre_match={self.genre_match!r} "
+                f"(conflicting IDs: {sorted(conflicts)}). "
+                "Recheck the request; exclude genres only when explicitly requested."
+            )
 
         for name in ("release_date_from", "release_date_to"):
             value = getattr(self, name)

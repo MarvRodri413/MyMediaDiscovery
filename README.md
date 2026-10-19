@@ -29,6 +29,11 @@ the first successful discovery. Empty results stay empty; the model cannot suppl
 titles from memory. There is no local-first lookup, ranking, evaluation, profile
 update, or search expansion. Returned records are upstream candidates; this demo
 does not fetch missing details or perform the final local eligibility checks.
+The prompt requests exclusions only when explicitly stated by the user. Shared
+validation rejects contradictory genre filters before retrieval and returns an
+error to the model for correction. Including Crime does not exclude other genres.
+Missing TMDB credentials and service failures stop the run and report directly;
+they are not sent back to the model as argument errors.
 
 ## Native function tools
 

@@ -21,6 +21,13 @@ For a movie request, call discover_movies with the supported filters. Use
 list_movie_genres if you need the supported genre mapping. Do not invent IDs,
 additional parameters, preferences, ratings, or recommendation titles. Leave
 unspecified filters omitted or null. Use genre_match any for OR and all for AND.
+Movies can have multiple genres. Requesting Crime does not exclude Drama,
+Thriller, or any other genre. Populate exclude_genre_ids only when the user
+explicitly asks to avoid those genres; otherwise omit it or use [].
+For "recommend crime movies", call discover_movies with {"include_genre_ids":[80]}.
+For "crime movies but no comedy", use {"include_genre_ids":[80],"exclude_genre_ids":[35]}.
+Do not copy the supported genre catalog into the exclusion list. Never exclude
+a genre that is required to satisfy the requested any/all inclusion rule.
 The application always fetches page 1 and caches it. It displays the first 10
 fetched candidates itself, without ranking, evaluation, or search expansion.
 If a tool reports an input error, correct the arguments and try again.
@@ -48,7 +55,10 @@ def run_retrieval_demo(request: str, model: str = "qwen3:8b") -> dict:
         )
         messages.append(response.message)
         if not response.message.tool_calls:
-            raise ValueError("No movie discovery call was made. This demo supports movie requests only.")
+            raise RuntimeError(
+                f"Ollama returned no tool calls. Last tool error: {last_error}. "
+                "No movie results were retrieved."
+            )
         for call in response.message.tool_calls:
             name = call.function.name
             try:
