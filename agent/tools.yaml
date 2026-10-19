@@ -8,6 +8,7 @@ conventions:
   help: python -m agent_tools.media --help
   command_help: python -m agent_tools.media discover --help
   authentication: TMDB commands read TMDB_API_KEY from the environment or project .env; never pass or display the key.
+  genres: The genres command lists the supported catalog offline; no credentials or database are needed.
   success: '{"ok": true, "data": <result>}'
   failure: '{"ok": false, "error": {"type": "...", "message": "..."}}'
   exit_codes: {0: success, 1: service_or_storage_failure, 2: invalid_input}
@@ -22,8 +23,8 @@ conventions:
 
 # These keys are accepted inside the --filters JSON object.
 filter_fields:
-  include_genre_ids: 'Optional integer array; default []. Get IDs with genres.'
-  exclude_genre_ids: 'Optional integer array; default []. Exclude movies having any listed genre.'
+  include_genre_ids: 'Optional array of unique supported integer IDs; default []. Get IDs with genres.'
+  exclude_genre_ids: 'Optional array of unique supported integer IDs; default []. Exclude movies having any listed genre.'
   genre_match: 'any (default) means OR; all means AND for included genres.'
   release_date_from: 'Optional inclusive primary release date, YYYY-MM-DD.'
   release_date_to: 'Optional inclusive primary release date, YYYY-MM-DD.'
@@ -80,7 +81,7 @@ tools:
       python -m agent_tools.media details --tmdb-id 603 --cache
 
   - name: genres
-    description: Fetch the official TMDB movie genre ID/name mapping.
+    description: List the supported movie genre ID/name catalog offline, matching the native tool and filter validation.
     arguments: {}
     output: JSON object mapping genre IDs to names; JSON object keys are strings.
     example: python -m agent_tools.media genres

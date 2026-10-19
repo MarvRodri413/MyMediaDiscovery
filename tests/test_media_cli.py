@@ -16,6 +16,7 @@ import yaml
 
 from agent_tools.media import build_parser, main
 from media_data_sources.local_movie_store import get_local_movie, upsert_movies
+from media_data_sources.movie_genres import SUPPORTED_MOVIE_GENRES
 from media_data_sources.tmdb_api_client import TMDBError
 from models import Movie, MovieFilters, MoviePage
 
@@ -59,7 +60,6 @@ class MediaCLITests(unittest.TestCase):
             client.discover_movies.return_value = page
             client.get_movie_details.return_value = self.movie
             client.get_seed_recommendations.return_value = page
-            client.list_movie_genres.return_value = {35: "Comedy"}
             status, _ = self.invoke(["discover", "--filters", '{"include_genre_ids":[35]}'])
             self.assertEqual(status, 0)
             client.discover_movies.assert_called_once_with(MovieFilters(include_genre_ids=[35]), page=1)
@@ -69,10 +69,17 @@ class MediaCLITests(unittest.TestCase):
             status, _ = self.invoke(["seed", "--tmdb-id", "603", "--page", "2"])
             self.assertEqual(status, 0)
             client.get_seed_recommendations.assert_called_once_with(603, page=2)
-            status, genres = self.invoke(["genres"])
-            self.assertEqual(status, 0)
-            self.assertEqual(genres["data"], {"35": "Comedy"})
-            self.assertEqual(client.close.call_count, 4)
+            self.assertEqual(client.close.call_count, 3)
+
+    def test_genres_lists_supported_catalog_without_credentials_or_storage(self):
+        with patch.dict("os.environ", {}, clear=True), patch(
+            "agent_tools.media.TMDBClient", side_effect=AssertionError("Genres must work offline")
+        ), patch("sqlite3.connect", side_effect=AssertionError("Genres must not open SQLite")):
+            status, result = self.invoke(["genres"])
+        self.assertEqual(status, 0)
+        self.assertEqual(result, {"ok": True, "data": {
+            str(genre_id): name for genre_id, name in SUPPORTED_MOVIE_GENRES.items()
+        }})
 
     def test_local_commands_do_not_construct_tmdb_client(self):
         upsert_movies(self.db, [self.movie])
@@ -138,20 +145,20 @@ class MediaCLITests(unittest.TestCase):
     def test_invalid_genres_fail_before_remote_or_local_retrieval(self):
         with patch("agent_tools.media.TMDBClient") as constructor, patch(
             "agent_tools.media.query_local_movies"
-        ) as local_query:
-            for command in ("discover", "local"):
+        ) as local_query, patch("agent_tools.media._read_movies") as read_movies:
+            for command in ("discover", "local", "filter"):
                 for field in ("include_genre_ids", "exclude_genre_ids"):
                     for ids in ([999999], [27, 27]):
                         with self.subTest(command=command, field=field, ids=ids):
-                            status, result = self.invoke([
-                                command, "--filters", json.dumps({field: ids}),
-                                "--db", str(self.db),
-                            ])
+                            args = [command, "--filters", json.dumps({field: ids})]
+                            args += ["--input", "-"] if command == "filter" else ["--db", str(self.db)]
+                            status, result = self.invoke(args)
                             self.assertEqual(status, 2)
                             self.assertFalse(result["ok"])
                             self.assertIn(field, result["error"]["message"])
             constructor.assert_not_called()
             local_query.assert_not_called()
+            read_movies.assert_not_called()
         self.assertFalse(self.db.exists())
 
     def test_service_error_is_json_and_session_is_closed(self):

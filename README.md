@@ -79,10 +79,15 @@ and filtering logic remain in `media_data_sources/`.
 
 ```bash
 python -m agent_tools.media --help
+python -m agent_tools.media genres
 python -m agent_tools.media search --title "The Matrix" --year 1999 --cache
 python -m agent_tools.media details --tmdb-id 603 --cache
 python -m agent_tools.media local --filters '{"max_runtime_minutes":140}'
 ```
+
+The `genres` command works offline and returns the same supported catalog as
+the native tool. Keep using `--filters` JSON for combined criteria; unknown or
+duplicate genre IDs return a JSON error with exit code 2 before data access.
 
 The optional shell-command catalog in `agent/tools.yaml` documents the CLI
 commands and JSON filter fields. Native function calling uses the schemas in

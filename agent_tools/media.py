@@ -15,6 +15,7 @@ from media_data_sources.local_movie_store import (
     DEFAULT_DB_PATH, get_local_movie, query_local_movies, upsert_movies,
 )
 from media_data_sources.media_filtering_rules import filter_movies
+from media_data_sources.movie_genres import SUPPORTED_MOVIE_GENRES
 from media_data_sources.tmdb_api_client import TMDBClient, TMDBError
 from models import Movie, MovieFilters, MoviePage
 
@@ -50,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     details.add_argument("--tmdb-id", required=True, type=int)
     details.add_argument("--source", choices=("tmdb", "local"), default="tmdb")
 
-    commands.add_parser("genres", help="List TMDB movie genre IDs and names")
+    commands.add_parser("genres", help="List supported movie genre IDs and names offline")
     seed = commands.add_parser("seed", help="Get TMDB candidates related to one movie")
     seed.add_argument("--tmdb-id", required=True, type=int)
 
@@ -59,7 +60,11 @@ def build_parser() -> argparse.ArgumentParser:
     filtering.add_argument("--exclude-ids", nargs="*", type=int, default=[])
 
     for command in (discover, local, filtering):
-        command.add_argument("--filters", type=_filters, default="{}", help="MovieFilters as JSON")
+        command.add_argument(
+            "--filters", type=_filters, default="{}",
+            help="MovieFilters as JSON; genre IDs must be unique and supported (see genres); "
+                 "genre_match: any=OR, all=AND",
+        )
     for command in (search, discover, local, seed):
         command.add_argument("--page", type=int, default=1)
     for command in (search, discover, details, seed):
@@ -97,6 +102,8 @@ def _read_movies(input_path: str) -> list[Movie]:
 
 
 def _execute(args):
+    if args.command == "genres":
+        return SUPPORTED_MOVIE_GENRES
     if args.command == "local":
         return query_local_movies(args.db, args.filters, title=args.title, page=args.page)
     if args.command == "filter":
@@ -114,8 +121,6 @@ def _execute(args):
             result = client.discover_movies(args.filters, page=args.page)
         elif args.command == "details":
             result = client.get_movie_details(args.tmdb_id)
-        elif args.command == "genres":
-            result = client.list_movie_genres()
         else:
             result = client.get_seed_recommendations(args.tmdb_id, page=args.page)
     finally:
