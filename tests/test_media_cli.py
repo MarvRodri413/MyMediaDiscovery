@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from unittest.mock import patch
 import yaml
 
 from agent_tools.media import build_parser, main
+from agent_tools.native_tools import execute_tool
 from media_data_sources.local_movie_store import get_local_movie, upsert_movies
 from media_data_sources.movie_genres import SUPPORTED_MOVIE_GENRES
 from media_data_sources.tmdb_api_client import TMDBError
@@ -122,6 +124,31 @@ class MediaCLITests(unittest.TestCase):
                 self.assertEqual(status, 0)
                 self.assertEqual(result["data"]["eligible_movies"][0]["tmdb_id"], 603)
 
+    def test_cli_and_native_filtering_agree_on_multiple_genres(self):
+        movies = [asdict(movie) for movie in (
+            replace(self.movie, genre_ids=[27]),
+            replace(self.movie, tmdb_id=2, genre_ids=[80]),
+            replace(self.movie, tmdb_id=3, genre_ids=[27, 80]),
+            replace(self.movie, tmdb_id=4, genre_ids=[35]),
+        )]
+        for mode, excluded, expected in (
+            ("any", [], [603, 2, 3]),
+            ("all", [], [3]),
+            ("any", [80], [603]),
+        ):
+            with self.subTest(mode=mode, excluded=excluded):
+                filters = {
+                    "include_genre_ids": [27, 80], "genre_match": mode,
+                    "exclude_genre_ids": excluded,
+                }
+                native = execute_tool("filter_movies", {"movies": movies, **filters})
+                status, result = self.invoke([
+                    "filter", "--input", "-", "--filters", json.dumps(filters),
+                ], json.dumps(movies))
+                self.assertEqual(status, 0)
+                self.assertEqual(result["data"], native)
+                self.assertEqual([movie["tmdb_id"] for movie in native["eligible_movies"]], expected)
+
     def test_bad_arguments_and_failed_inputs_return_json_errors(self):
         calls = [
             (["search"], ""),
@@ -191,6 +218,30 @@ class MediaCLITests(unittest.TestCase):
             "--tmdb-id", "603", "--db", str(self.db),
         ], cwd=PROJECT_ROOT, capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(result.stdout), {"ok": True, "data": None})
+
+    def test_cli_process_lists_genres_and_rejects_unknown_ids_without_credentials(self):
+        environment = {**os.environ, "TMDB_API_KEY": "", "PYTHONDONTWRITEBYTECODE": "1"}
+        for args, expected_status in (
+            (["genres"], 0),
+            (["local", "--filters", '{"include_genre_ids":[999999]}', "--db", str(self.db)], 2),
+        ):
+            with self.subTest(args=args):
+                result = subprocess.run([
+                    sys.executable, "-B", "-m", "agent_tools.media", *args,
+                ], cwd=PROJECT_ROOT, env=environment, capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected_status, result.stderr)
+                self.assertEqual(result.stderr, "")
+                payload = json.loads(result.stdout)
+                if expected_status == 0:
+                    self.assertEqual(payload, {"ok": True, "data": {
+                        str(genre_id): name for genre_id, name in SUPPORTED_MOVIE_GENRES.items()
+                    }})
+                else:
+                    self.assertFalse(payload["ok"])
+                    self.assertIn("include_genre_ids", payload["error"]["message"])
+                    self.assertIn("999999", payload["error"]["message"])
+                    self.assertIn("27=Horror", payload["error"]["message"])
+        self.assertFalse(self.db.exists())
 
 
 if __name__ == "__main__":

@@ -255,6 +255,21 @@ class NativeToolTests(unittest.TestCase):
             for handler in handlers.values():
                 handler.assert_not_called()
 
+    def test_executor_rejects_reversed_date_bounds_before_data_access(self):
+        with patch.object(native_tools, "_remote") as remote, patch.object(
+            native_tools, "_query_local_movies"
+        ) as local_query, patch.object(native_tools, "_filter_movies") as filtering:
+            for name in ("discover_movies", "query_local_movies", "filter_movies"):
+                arguments = {"release_date_from": "2026-12-31", "release_date_to": "2026-01-01"}
+                if name == "filter_movies":
+                    arguments["movies"] = []
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "must not follow"):
+                    native_tools.execute_tool(name, arguments)
+            remote.assert_not_called()
+            local_query.assert_not_called()
+            filtering.assert_not_called()
+        self.assertFalse(self.db.exists())
+
     def test_executor_errors_expose_parameter_value_and_allowed_choices(self):
         with self.assertRaises(ValidationError) as caught:
             native_tools.execute_tool("discover_movies", {"include_genre_ids": [999999]})

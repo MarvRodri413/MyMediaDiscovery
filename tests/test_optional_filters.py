@@ -99,6 +99,26 @@ class OptionalFilterTests(unittest.TestCase):
         self.assertEqual(result["data"]["movies"], [asdict(self.movie)])
         self.assertEqual(result["data"]["applied_filters"], asdict(MovieFilters()))
 
+    def test_omitted_null_and_empty_genres_match_across_interfaces(self):
+        upsert_movies(self.db, [self.movie])
+        expected = None
+        with patch.object(native_tools, "DEFAULT_DB_PATH", self.db):
+            for filters in ({}, {"include_genre_ids": None, "exclude_genre_ids": None},
+                            {"include_genre_ids": [], "exclude_genre_ids": []}):
+                with self.subTest(filters=filters):
+                    native = native_tools.execute_tool("query_local_movies", filters)
+                    output = io.StringIO()
+                    with redirect_stdout(output):
+                        status = main([
+                            "local", "--db", str(self.db), "--filters", json.dumps(filters),
+                        ])
+                    self.assertEqual(status, 0)
+                    self.assertEqual(json.loads(output.getvalue())["data"], native)
+                    self.assertEqual(native["movies"], [asdict(self.movie)])
+                    if expected is None:
+                        expected = native
+                    self.assertEqual(native, expected)
+
 
 if __name__ == "__main__":
     unittest.main()
