@@ -98,7 +98,6 @@ class LocalMovieStoreTests(unittest.TestCase):
             {}, {"include_adult": True},
             {"include_genre_ids": [18, 28]},
             {"include_genre_ids": [18, 35], "genre_match": "all"},
-            {"include_genre_ids": [18, 18], "genre_match": "all"},
             {"exclude_genre_ids": [35]},
             {"include_genre_ids": [18], "exclude_genre_ids": [35]},
             {"release_date_from": "2020-01-01", "release_date_to": "2020-12-31"},

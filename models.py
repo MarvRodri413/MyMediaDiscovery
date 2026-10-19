@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal
 
+from media_data_sources.movie_genres import validate_genre_ids
+
 
 @dataclass
 class Movie:
@@ -42,6 +44,7 @@ class MovieFilters:
     Optional limits/language remain None (unrestricted); None genre lists become
     empty lists. None matching mode becomes "any" and None adult option becomes
     False, preserving the default exclusion of adult movies.
+    Genre selections must contain unique IDs from the supported movie catalog.
     Date bounds and numeric limits are inclusive. Original language is an ISO
     language code, not the language used to display translated movie metadata.
     include_adult=False excludes adult movies; True permits either value.
@@ -65,8 +68,8 @@ class MovieFilters:
             ids = getattr(self, name)
             if ids is None:
                 setattr(self, name, [])
-            elif not isinstance(ids, list) or any(type(i) is not int or i <= 0 for i in ids):
-                raise ValueError(f"{name} must be a list of positive integer IDs")
+            else:
+                validate_genre_ids(ids, name)
         if self.genre_match is None:
             self.genre_match = "any"
         if self.genre_match not in ("any", "all"):

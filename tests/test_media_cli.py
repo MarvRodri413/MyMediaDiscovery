@@ -135,6 +135,25 @@ class MediaCLITests(unittest.TestCase):
                     self.assertIn("message", result["error"])
             constructor.assert_not_called()
 
+    def test_invalid_genres_fail_before_remote_or_local_retrieval(self):
+        with patch("agent_tools.media.TMDBClient") as constructor, patch(
+            "agent_tools.media.query_local_movies"
+        ) as local_query:
+            for command in ("discover", "local"):
+                for field in ("include_genre_ids", "exclude_genre_ids"):
+                    for ids in ([999999], [27, 27]):
+                        with self.subTest(command=command, field=field, ids=ids):
+                            status, result = self.invoke([
+                                command, "--filters", json.dumps({field: ids}),
+                                "--db", str(self.db),
+                            ])
+                            self.assertEqual(status, 2)
+                            self.assertFalse(result["ok"])
+                            self.assertIn(field, result["error"]["message"])
+            constructor.assert_not_called()
+            local_query.assert_not_called()
+        self.assertFalse(self.db.exists())
+
     def test_service_error_is_json_and_session_is_closed(self):
         with patch("agent_tools.media.TMDBClient") as constructor:
             client = constructor.return_value

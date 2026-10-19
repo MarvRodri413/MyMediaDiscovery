@@ -71,6 +71,11 @@ class MediaFilteringTests(unittest.TestCase):
         self.assertEqual(result.eligible_movies, [empty])
         self.assertEqual(result.rejected_movies[0].reasons, ["missing_genres"])
 
+    def test_unrecognized_genre_metadata_does_not_invalidate_a_movie(self):
+        movie = replace(self.movie, genre_ids=[18, 999999])
+        result = filter_movies([movie], MovieFilters(include_genre_ids=[18]))
+        self.assertEqual(result.eligible_movies, [movie])
+
     def test_adult_constraint_requires_known_status_unless_included(self):
         movies = [replace(self.movie, adult=None), replace(self.movie, tmdb_id=2, adult=True)]
         result = filter_movies(movies, MovieFilters())
@@ -126,6 +131,8 @@ class MediaFilteringTests(unittest.TestCase):
         invalid = [
             {"genre_match": "both"}, {"include_genre_ids": [True]},
             {"exclude_genre_ids": [-1]}, {"include_genre_ids": "18"},
+            {"include_genre_ids": [999999]}, {"exclude_genre_ids": [999999]},
+            {"include_genre_ids": [27, 27]}, {"exclude_genre_ids": [80, 80]},
             {"release_date_from": "2021-02-29"}, {"release_date_to": "20200229"},
             {"release_date_from": "2021-01-01", "release_date_to": "2020-01-01"},
             {"max_runtime_minutes": 0}, {"max_runtime_minutes": True},

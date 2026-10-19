@@ -148,6 +148,25 @@ class NativeToolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             native_tools.get_movie_details(603, source="local", cache=True)
 
+    def test_invalid_genres_fail_before_native_handlers_access_data(self):
+        with patch.object(native_tools, "TMDBClient") as factory, patch.object(
+            native_tools, "_query_local_movies"
+        ) as local_query, patch.object(native_tools, "_filter_movies") as filtering:
+            for handler in (native_tools.discover_movies, native_tools.query_local_movies,
+                            native_tools.filter_movies):
+                for field in ("include_genre_ids", "exclude_genre_ids"):
+                    for ids in ([999999], [27, 27]):
+                        arguments = {field: ids}
+                        if handler is native_tools.filter_movies:
+                            arguments["movies"] = []
+                        with self.subTest(handler=handler.__name__, field=field, ids=ids):
+                            with self.assertRaisesRegex(ValueError, field):
+                                handler(**arguments)
+            factory.assert_not_called()
+            local_query.assert_not_called()
+            filtering.assert_not_called()
+        self.assertFalse(self.db.exists())
+
     def test_schemas_reject_bad_model_arguments(self):
         examples = [
             ("search_movies", {}),
