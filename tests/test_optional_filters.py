@@ -80,10 +80,12 @@ class OptionalFilterTests(unittest.TestCase):
         with patch.object(native_tools, "DEFAULT_DB_PATH", self.db), patch.object(native_tools, "TMDBClient") as factory:
             page = query_local_movies(self.db, MovieFilters())
             factory.return_value.discover_movies.return_value = page
-            native_tools.discover_movies(**NULL_FILTERS)
+            native_tools.execute_tool("discover_movies", NULL_FILTERS)
             factory.return_value.discover_movies.assert_called_once_with(MovieFilters(), page=1)
-            self.assertEqual(native_tools.query_local_movies(**NULL_FILTERS)["movies"], [asdict(self.movie)])
-            result = native_tools.filter_movies([asdict(self.movie)], exclude_ids=None, **NULL_FILTERS)
+            self.assertEqual(native_tools.execute_tool("query_local_movies", NULL_FILTERS)["movies"], [asdict(self.movie)])
+            result = native_tools.execute_tool("filter_movies", {
+                **NULL_FILTERS, "movies": [asdict(self.movie)], "exclude_ids": None,
+            })
             self.assertEqual(result["eligible_movies"], [asdict(self.movie)])
             self.assertEqual(factory.call_count, 1)
 

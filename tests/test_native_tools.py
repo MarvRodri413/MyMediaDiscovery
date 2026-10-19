@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from dataclasses import asdict, fields
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from jsonschema import Draft202012Validator, ValidationError
 
@@ -80,7 +80,7 @@ class NativeToolTests(unittest.TestCase):
         with patch.object(native_tools, "TMDBClient") as factory:
             client = factory.return_value
             client.discover_movies.return_value = self.page
-            result = native_tools.AVAILABLE_TOOLS["discover_movies"](**arguments)
+            result = native_tools.execute_tool("discover_movies", arguments)
             client.discover_movies.assert_called_once_with(MovieFilters(
                 include_genre_ids=[35], max_runtime_minutes=100, original_language="en",
             ), page=2)
@@ -99,7 +99,7 @@ class NativeToolTests(unittest.TestCase):
         call = response.message.tool_calls[0]
         with patch.object(native_tools, "TMDBClient") as factory:
             factory.return_value.get_movie_details.return_value = self.movie
-            result = native_tools.AVAILABLE_TOOLS[call.function.name](**call.function.arguments)
+            result = native_tools.execute_tool(call.function.name, call.function.arguments)
         message = {"role": "tool", "tool_name": call.function.name, "content": json.dumps(result)}
         self.assertEqual(json.loads(message["content"])["runtime_minutes"], 95)
 
@@ -162,11 +162,17 @@ class NativeToolTests(unittest.TestCase):
     def test_local_tools_need_no_tmdb_client_or_credentials(self):
         upsert_movies(self.db, [self.movie])
         with patch.object(native_tools, "TMDBClient") as factory:
-            result = native_tools.query_local_movies(max_runtime_minutes=100, title="exam")
+            result = native_tools.execute_tool("query_local_movies", {
+                "max_runtime_minutes": 100, "title": "exam",
+            })
             self.assertEqual(result["movies"][0]["tmdb_id"], 603)
             self.assertEqual(result["source"], "local")
-            self.assertEqual(native_tools.get_movie_details(603, source="local"), asdict(self.movie))
-            self.assertIsNone(native_tools.get_movie_details(999, source="local"))
+            self.assertEqual(native_tools.execute_tool("get_movie_details", {
+                "tmdb_id": 603, "source": "local",
+            }), asdict(self.movie))
+            self.assertIsNone(native_tools.execute_tool("get_movie_details", {
+                "tmdb_id": 999, "source": "local",
+            }))
             factory.assert_not_called()
 
     def test_filter_accepts_previous_tool_records_without_mutating_them(self):
@@ -212,7 +218,7 @@ class NativeToolTests(unittest.TestCase):
             filtering.assert_not_called()
         self.assertFalse(self.db.exists())
 
-    def test_schemas_reject_bad_model_arguments(self):
+    def test_executor_rejects_bad_model_arguments_before_handlers_run(self):
         examples = [
             ("search_movies", {}),
             ("search_movies", {"title": "Example", "year": True}),
@@ -222,17 +228,64 @@ class NativeToolTests(unittest.TestCase):
             ("get_movie_details", {"tmdb_id": 603, "source": "other"}),
             ("get_seed_recommendations", {"tmdb_id": 603, "page": 501}),
             ("filter_movies", {"movies": [{"title": "Missing ID"}]}),
+            ("discover_movies", {"include_genre_ids": [999999]}),
+            ("discover_movies", {"exclude_genre_ids": [27, 27]}),
+            ("discover_movies", {"release_date_from": "2026-02-30"}),
+            ("search_movies", {"title": "Example", "cache": "yes"}),
+            ("query_local_movies", {"page": 0}),
+            ("list_movie_genres", {"unexpected": True}),
+            ("list_movie_genres", None),
+            ("list_movie_genres", []),
         ]
-        for name, arguments in examples:
-            with self.subTest(name=name, arguments=arguments), self.assertRaises(ValidationError):
-                Draft202012Validator(self.schemas[name]).validate(arguments)
+        handlers = {name: Mock() for name in native_tools.AVAILABLE_TOOLS}
+        with patch.dict(native_tools.AVAILABLE_TOOLS, handlers):
+            for name, arguments in examples:
+                with self.subTest(name=name, arguments=arguments), self.assertRaises(ValidationError):
+                    native_tools.execute_tool(name, arguments)
+            for handler in handlers.values():
+                handler.assert_not_called()
+        self.assertFalse(self.db.exists())
+
+    def test_executor_rejects_unregistered_tool_names(self):
+        handlers = {name: Mock() for name in native_tools.AVAILABLE_TOOLS}
+        with patch.dict(native_tools.AVAILABLE_TOOLS, handlers):
+            for name in ("delete_database", None, []):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Unknown tool"):
+                    native_tools.execute_tool(name, {})
+            for handler in handlers.values():
+                handler.assert_not_called()
+
+    def test_executor_errors_expose_parameter_value_and_allowed_choices(self):
+        with self.assertRaises(ValidationError) as caught:
+            native_tools.execute_tool("discover_movies", {"include_genre_ids": [999999]})
+        error = caught.exception
+        self.assertEqual(list(error.absolute_path), ["include_genre_ids", 0])
+        self.assertEqual(error.instance, 999999)
+        self.assertEqual(error.validator, "enum")
+        self.assertEqual(set(error.validator_value), set(SUPPORTED_MOVIE_GENRES))
+
+    def test_executor_preserves_arguments_and_existing_result_format(self):
+        arguments = {"title": "Example"}
+        expected = asdict(self.page)
+        handler = Mock(return_value=expected)
+        with patch.dict(native_tools.AVAILABLE_TOOLS, {"search_movies": handler}):
+            self.assertIs(native_tools.execute_tool("search_movies", arguments), expected)
+        handler.assert_called_once_with(title="Example")
+        self.assertEqual(arguments, {"title": "Example"})
+
+    def test_executor_keeps_genre_listing_offline(self):
+        with patch.dict("os.environ", {}, clear=True), patch.object(native_tools, "TMDBClient") as factory:
+            result = native_tools.execute_tool("list_movie_genres", {})
+            factory.assert_not_called()
+        self.assertEqual(result, {str(key): value for key, value in SUPPORTED_MOVIE_GENRES.items()})
+        self.assertFalse(self.db.exists())
 
     def test_service_errors_propagate_to_harness_and_close_session(self):
         with patch.object(native_tools, "TMDBClient") as factory:
             client = factory.return_value
             client.get_movie_details.side_effect = TMDBError("TMDB authentication failed", 401)
             with self.assertRaises(TMDBError) as caught:
-                native_tools.get_movie_details(603)
+                native_tools.execute_tool("get_movie_details", {"tmdb_id": 603})
             self.assertEqual(caught.exception.status_code, 401)
             client.close.assert_called_once()
 

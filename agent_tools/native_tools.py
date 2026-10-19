@@ -1,13 +1,15 @@
 """Native Ollama tool schemas and callable handlers for the movie data layer.
 
 Pass TOOLS to ollama.chat(tools=TOOLS), then execute requested calls through
-AVAILABLE_TOOLS[name](**arguments). Handlers return JSON-compatible data and
+execute_tool(name, arguments). Handlers return JSON-compatible data and
 raise normal exceptions for the harness to handle. No model or agent loop runs
 here, and importing this module does not load credentials or open a database.
 """
 
 from contextlib import closing
 from dataclasses import asdict, is_dataclass
+
+from jsonschema import Draft202012Validator, FormatChecker
 
 from media_data_sources.local_movie_store import (
     DEFAULT_DB_PATH,
@@ -199,3 +201,25 @@ AVAILABLE_TOOLS = {function.__name__: function for function in (
     search_movies, discover_movies, get_movie_details, list_movie_genres,
     get_seed_recommendations, query_local_movies, filter_movies,
 )}
+
+_TOOL_VALIDATORS = {
+    tool["function"]["name"]: Draft202012Validator(
+        tool["function"]["parameters"], format_checker=FormatChecker(),
+    )
+    for tool in TOOLS
+}
+
+
+def execute_tool(name: str, arguments: dict):
+    """Validate a model's requested call before running its registered handler.
+
+    Unknown tools raise ValueError. Invalid arguments raise jsonschema's
+    ValidationError, which exposes absolute_path, instance, and validator_value
+    for harness error messages. Semantic constraints are also checked by the
+    existing handlers/models. Service errors propagate unchanged to the harness.
+    Successful results are returned without wrapping or changing the arguments.
+    """
+    if not isinstance(name, str) or name not in AVAILABLE_TOOLS:
+        raise ValueError(f"Unknown tool {name!r}. Available tools: {', '.join(AVAILABLE_TOOLS)}")
+    _TOOL_VALIDATORS[name].validate(arguments)
+    return AVAILABLE_TOOLS[name](**arguments)

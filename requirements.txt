@@ -1,3 +1,4 @@
 mini-swe-agent==2.4.6
 requests
 python-dotenv
+jsonschema
