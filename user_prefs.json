@@ -1,0 +1,9 @@
+{
+  "user_id": "anon_uuid_94812",
+  "genre_weights": {"Sci-Fi": 0.85, "Drama": 0.40, "Comedy": 0.10},
+  "preferred_languages": ["en", "es"],
+  "time_budget_mins": 120,
+  "era_preference": {"min_year": 1990, "max_year": 2026, "weight": 0.6},
+  "min_rating": 7.0,
+  "suppressed_ids": ["movie_102", "show_504"]
+}
