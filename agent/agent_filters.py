@@ -5,7 +5,7 @@ from datetime import date
 from httpx import HTTPError
 from jsonschema import ValidationError
 from ollama import Client, ResponseError
-
+from media_data_sources.tmdb_api_client import TMDBError
 from agent.errors import AgentError
 from agent_tools.native_tools import TOOLS, execute_tool
 
@@ -116,13 +116,11 @@ def get_filters_from_model(user_request, model=MODEL):
                 details = error_details(error)
                 last_error = details["message"]
                 result = {"ok": False, "error": details}
-            except (HTTPError, OSError) as error:
+            except (HTTPError, OSError, TMDBError) as error:
                 #TMDB is down, new arguments won't fix that so stop
                 raise AgentError(f"TMDB request failed while checking filters: {error}") from error
             else:
                 if name == "discover_movies":
-                    #worked, so these are our filters
-                    return arguments
+                    #worked, so these are our filters (page and cache aren't filters)
+                    return {k: v for k, v in arguments.items() if k not in ("page", "cache")}
             messages.append({"role": "tool", "tool_name": name, "content": json.dumps(result)})
-
-    raise AgentError(f"No valid filters after 3 model turns. Last error: {last_error}")

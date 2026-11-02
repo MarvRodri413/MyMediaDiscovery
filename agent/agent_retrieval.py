@@ -13,14 +13,15 @@ from agent_tools.native_tools import (
     get_movie_details,
     query_local_movies,
 )
+from media_data_sources.tmdb_api_client import TMDBError
 
 
-#check the movies we already have saved locally
+#check the movies we already have saved locally (20 per page, we only look at page 1)
 def search_local(filters):
     try:
         result = query_local_movies(**filters)
-    except TypeError as error:
-        #filter keys that query_local_movies doesn't accept
+    except (TypeError, ValueError) as error:
+        #filters that MovieFilters doesn't accept
         raise AgentError(f"Local search rejected the filters {filters}: {error}") from error
     except sqlite3.Error as error:
         raise AgentError(f"Local movie database error: {error}") from error
@@ -47,7 +48,7 @@ def find_movies(filters, want=10, max_attempts=3):
             return movies
         try:
             fetch_more(filters, page=attempt + 1)
-        except (HTTPError, OSError, sqlite3.Error) as error:
+        except (HTTPError, OSError, sqlite3.Error, TMDBError) as error:
             #TMDB or the cache failed so just use what we already have
             print("Fetch failed, using what we have:", error)
             return movies
