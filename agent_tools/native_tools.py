@@ -15,6 +15,7 @@ from media_data_sources.local_movie_store import (
     DEFAULT_DB_PATH,
     get_local_movie as _get_local_movie,
     query_local_movies as _query_local_movies,
+    replace_movie_keywords,
     upsert_movies,
 )
 from media_data_sources.media_filtering_rules import filter_movies as _filter_movies
@@ -43,6 +44,25 @@ def discover_movies(page: int = 1, cache: bool = False, **filters) -> dict:
     List results can lack runtime; use get_movie_details before final filtering.
     """
     return _remote("discover_movies", MovieFilters(**filters), page=page, cache=cache)
+
+
+def search_keywords(query: str, page: int = 1) -> dict:
+    """Resolve a topic to possible keyword IDs without choosing an ambiguous match."""
+    return _remote("search_keywords", query, page=page)
+
+
+def get_movie_keywords(tmdb_id: int, cache: bool = False) -> dict:
+    """Fetch validated tags; optional caching preserves even known-empty snapshots."""
+    parent = None
+    with closing(TMDBClient()) as client:
+        result = client.get_movie_keywords(tmdb_id)
+        if cache and _get_local_movie(DEFAULT_DB_PATH, tmdb_id) is None:
+            parent = client.get_movie_details(tmdb_id)
+    if cache:
+        if parent is not None:
+            upsert_movies(DEFAULT_DB_PATH, [parent])
+        replace_movie_keywords(DEFAULT_DB_PATH, result)
+    return asdict(result)
 
 
 def get_movie_details(tmdb_id: int, source: str = "tmdb", cache: bool = False) -> dict | None:
@@ -108,6 +128,14 @@ FILTER_SCHEMA = {
                                              f"Omitted or null means []. Supported genres: {_GENRE_OPTIONS}."},
         "genre_match": {"type": ["string", "null"], "enum": ["any", "all", None], "default": "any",
                         "description": "Included genres use any=OR or all=AND; omitted or null means any."},
+        "include_keyword_ids": {"type": ["array", "null"], "uniqueItems": True,
+                                "items": {"type": "integer", "minimum": 1},
+                                "description": "Optional unique included TMDB keyword IDs. Final local checks require fetched keyword metadata."},
+        "exclude_keyword_ids": {"type": ["array", "null"], "uniqueItems": True,
+                                "items": {"type": "integer", "minimum": 1},
+                                "description": "Optional unique excluded TMDB keyword IDs. Movies with unknown keywords cannot pass an active keyword constraint."},
+        "keyword_match": {"type": ["string", "null"], "enum": ["any", "all", None], "default": "any",
+                          "description": "Included keywords use any=OR or all=AND, independently of genre_match; omitted or null means any."},
         "release_date_from": {"type": ["string", "null"], "format": "date",
                               "description": "Optional inclusive primary release date, YYYY-MM-DD."},
         "release_date_to": {"type": ["string", "null"], "format": "date",
@@ -138,6 +166,7 @@ MOVIE_SCHEMA = {
         "title": {"type": "string"},
         "media_type": {"type": "string", "enum": ["movie"]},
         "genre_ids": {"type": ["array", "null"], "items": {"type": "integer"}},
+        "keyword_ids": {"type": ["array", "null"], "items": {"type": "integer", "minimum": 1}},
         "adult": {"type": ["boolean", "null"]},
         "runtime_minutes": {"type": ["integer", "null"]},
         "vote_average": {"type": ["number", "null"]},
@@ -168,6 +197,14 @@ def _tool(name, description, properties, required=()):
 
 
 TOOLS = [
+    _tool("search_keywords", "Search topic names for possible TMDB keyword IDs. Review matches; do not invent IDs or silently choose an unrelated topic.", {
+        "query": {"type": "string", "minLength": 1, "pattern": "\\S",
+                  "description": "Nonempty topic name, such as feminism or religion."},
+        "page": _PAGE,
+    }, ["query"]),
+    _tool("get_movie_keywords", "Fetch actual keyword ID/name tags for one movie. cache=true saves known-empty results too and fetches parent details if uncached.", {
+        "tmdb_id": _ID, "cache": _CACHE,
+    }, ["tmdb_id"]),
     _tool("search_movies", "Find possible movie matches by title; do not silently choose an ambiguous version.", {
         "title": {"type": "string", "minLength": 1, "description": "Nonempty movie title."},
         "year": {"type": ["integer", "null"], "minimum": 1, "maximum": 9999,
@@ -202,7 +239,7 @@ TOOLS = [
 
 AVAILABLE_TOOLS = {function.__name__: function for function in (
     search_movies, discover_movies, get_movie_details, list_movie_genres,
-    get_seed_recommendations, query_local_movies, filter_movies,
+    get_seed_recommendations, query_local_movies, filter_movies, search_keywords, get_movie_keywords,
 )}
 
 _TOOL_VALIDATORS = {

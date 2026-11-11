@@ -12,7 +12,7 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 
 from media_data_sources.local_movie_store import (
-    DEFAULT_DB_PATH, get_local_movie, query_local_movies, upsert_movies,
+    DEFAULT_DB_PATH, get_local_movie, query_local_movies, replace_movie_keywords, upsert_movies,
 )
 from media_data_sources.media_filtering_rules import filter_movies
 from media_data_sources.movie_genres import SUPPORTED_MOVIE_GENRES
@@ -43,6 +43,11 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--title", required=True)
     search.add_argument("--year", type=int)
 
+    keyword_search = commands.add_parser("keyword-search", help="Resolve a topic to TMDB keyword IDs")
+    keyword_search.add_argument("--query", required=True)
+    keywords = commands.add_parser("keywords", help="Fetch a movie's keyword tags, optionally caching them")
+    keywords.add_argument("--tmdb-id", required=True, type=int)
+
     discover = commands.add_parser("discover", help="Discover TMDB candidates with combined filters")
     local = commands.add_parser("local", help="Query the local movie cache")
     local.add_argument("--title", help="Optional literal title substring")
@@ -63,13 +68,13 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument(
             "--filters", type=_filters, default="{}",
             help="MovieFilters as JSON; genre IDs must be unique and supported (see genres); "
-                 "genre_match: any=OR, all=AND",
+                 "resolve keyword IDs with keyword-search; genre_match and keyword_match use any=OR, all=AND",
         )
-    for command in (search, discover, local, seed):
+    for command in (search, discover, local, seed, keyword_search):
         command.add_argument("--page", type=int, default=1)
-    for command in (search, discover, details, seed):
+    for command in (search, discover, details, seed, keywords):
         command.add_argument("--cache", action="store_true", help="Save fetched movies in SQLite")
-    for command in (search, discover, local, details, seed):
+    for command in (search, discover, local, details, seed, keywords):
         command.add_argument("--db", type=Path, default=DEFAULT_DB_PATH, help="SQLite file path")
     return parser
 
@@ -113,9 +118,16 @@ def _execute(args):
             raise ValueError("--cache applies only to fetched TMDB results")
         return get_local_movie(args.db, args.tmdb_id)
 
+    parent = None
     client = TMDBClient()
     try:
-        if args.command == "search":
+        if args.command == "keyword-search":
+            result = client.search_keywords(args.query, page=args.page)
+        elif args.command == "keywords":
+            result = client.get_movie_keywords(args.tmdb_id)
+            if args.cache and get_local_movie(args.db, args.tmdb_id) is None:
+                parent = client.get_movie_details(args.tmdb_id)
+        elif args.command == "search":
             result = client.search_movies(args.title, year=args.year, page=args.page)
         elif args.command == "discover":
             result = client.discover_movies(args.filters, page=args.page)
@@ -126,8 +138,13 @@ def _execute(args):
     finally:
         client.close()
     if getattr(args, "cache", False):
-        movies = result.movies if isinstance(result, MoviePage) else [result]
-        upsert_movies(args.db, movies)
+        if args.command == "keywords":
+            if parent is not None:
+                upsert_movies(args.db, [parent])
+            replace_movie_keywords(args.db, result)
+        else:
+            movies = result.movies if isinstance(result, MoviePage) else [result]
+            upsert_movies(args.db, movies)
     return result
 
 

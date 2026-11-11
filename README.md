@@ -3,6 +3,19 @@ Our application uses the users media preferences to recommend new shows, movies,
 
 ## Movie retrieval demo
 
+The current application entry point is `python -m agent.agent_loop "your request"`.
+It exposes keyword search while interpreting themes, retrieves local candidates,
+and tops up from TMDB when needed. With keyword constraints, it fetches and caches
+unknown tags before final local checks. Known-empty tags are reused. Each run is
+limited to 30 movie-keyword lookups, with 10 candidates enriched per fetched page
+and at most three TMDB pages. Cached enrichment also inspects at most three local
+pages per pass. It returns verified matches, including fewer results or none when
+metadata cannot be obtained. Runtime details are reused when already cached.
+There are no saved preferences or scoring yet; the application displays five
+results in local database order.
+
+The separate smoke-test runner below retains its original first-page behavior.
+
 The small runner uses Ollama's native tool calls directly, independently of
 mini-swe-agent. It currently supports movies only. For a local test:
 
@@ -48,15 +61,24 @@ inside these wrappers.
 
 The available names are `search_movies`, `discover_movies`, `get_movie_details`,
 `list_movie_genres`, `get_seed_recommendations`, `query_local_movies`, and
-`filter_movies`. Discovery/local/filter tools accept the `MovieFilters` fields
+`filter_movies`, `search_keywords`, and `get_movie_keywords`.
+Discovery/local/filter tools accept the `MovieFilters` fields
 directly as named arguments, such as `max_runtime_minutes=100`. The wrappers
 construct `MovieFilters` internally. Filtering takes the `movies` array from a
 previous result, or a list containing detail results. Preserve retrieved metadata
 rather than asking the model to reconstruct it.
 
+`search_keywords(query, page=1)` returns possible keyword ID/name matches.
+`get_movie_keywords(tmdb_id, cache=False)` returns a validated keyword snapshot.
+With caching enabled it obtains real parent movie details if needed and persists
+even an empty tag list. Movies returned from local storage expose `keyword_ids`:
+null means unfetched; [] means fetched-empty. Local keyword matching supports
+include/exclude IDs and independent `keyword_match` any/all semantics. It needs
+no TMDB request. Missing tags never pass active keyword constraints.
+
 Unspecified filter fields may be omitted or set to JSON `null` (Python `None`).
-Date, runtime, language, and rating limits are then unrestricted. Null genre
-lists become empty lists; matching mode defaults to `any` and `include_adult`
+Date, runtime, language, and rating limits are then unrestricted. Null genre and
+keyword lists become empty lists; matching modes default to `any` and `include_adult`
 defaults to `false`. A missing preference does not require that movie metadata
 field to be present. Actual limits, when supplied, are still validated/enforced.
 
@@ -114,6 +136,8 @@ and filtering logic remain in `media_data_sources/`.
 ```bash
 python -m agent_tools.media --help
 python -m agent_tools.media genres
+python -m agent_tools.media keyword-search --query feminism
+python -m agent_tools.media keywords --tmdb-id 603 --cache
 python -m agent_tools.media search --title "The Matrix" --year 1999 --cache
 python -m agent_tools.media details --tmdb-id 603 --cache
 python -m agent_tools.media local --filters '{"max_runtime_minutes":140}'
@@ -132,6 +156,11 @@ use at `data/local/media.sqlite3` and is ignored by Git. Use `--db` to select an
 local database. The tools do not automatically switch sources or relax filters;
 the agent chooses its next action based on results and warnings.
 
+SQLite migrations acquire a write reservation before inspecting the schema,
+waiting up to five seconds for another writer. Concurrent initializers recheck
+the schema after acquiring the reservation. Failed migrations/writes roll back
+and connections close; an exhausted wait is reported as a cache failure.
+
 Successful commands return `{"ok": true, "data": ...}`. Failures return
 `{"ok": false, "error": ...}` with a nonzero exit code. `--help` prints ordinary
 help text. To pass candidates between separate shell invocations:
@@ -143,4 +172,4 @@ python -m agent_tools.media filter --input /tmp/candidates.json --filters '{"inc
 
 List results can omit runtime. Fetch details for relevant candidates before
 applying runtime constraints; `details --cache` saves that additional metadata.
-MovieLens ingestion and the recommendation/ranking loop remain separate work.
+MovieLens ingestion and preference-based ranking remain separate work.

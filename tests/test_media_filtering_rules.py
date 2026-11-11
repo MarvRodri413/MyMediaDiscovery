@@ -16,6 +16,14 @@ class MediaFilteringTests(unittest.TestCase):
             original_language="en", vote_average=7.0, vote_count=100,
         )
 
+    def test_keyword_constraints_require_known_metadata(self):
+        movie = Movie(tmdb_id=1, title="Unknown keywords", adult=False)
+        for field in ("include_keyword_ids", "exclude_keyword_ids"):
+            with self.subTest(field=field):
+                result = filter_movies([movie], MovieFilters(**{field: [2383]}))
+                self.assertEqual(result.eligible_movies, [])
+                self.assertEqual(result.rejected_movies[0].reasons, ["missing_keywords"])
+
     def test_combined_constraints_allow_exact_boundaries(self):
         constraints = MovieFilters(
             include_genre_ids=[18, 35], genre_match="all",

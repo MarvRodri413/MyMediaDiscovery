@@ -34,6 +34,8 @@ def filter_movies(
     excluded_ids = set(exclude_ids) if exclude_ids is not None else set()
     included_genres = set(constraints.include_genre_ids)
     excluded_genres = set(constraints.exclude_genre_ids)
+    included_keywords = set(constraints.include_keyword_ids)
+    excluded_keywords = set(constraints.exclude_keyword_ids)
     start = (
         date.fromisoformat(constraints.release_date_from)
         if constraints.release_date_from else None
@@ -75,6 +77,22 @@ def filter_movies(
                         reasons.append("genre_mismatch")
                 if genres & excluded_genres:
                     reasons.append("excluded_genre")
+
+        if included_keywords or excluded_keywords:
+            if movie.keyword_ids is None:
+                reasons.append("missing_keywords")
+            else:
+                keywords = set(movie.keyword_ids)
+                if included_keywords:
+                    matches = (
+                        bool(keywords & included_keywords)
+                        if constraints.keyword_match == "any"
+                        else included_keywords <= keywords
+                    )
+                    if not matches:
+                        reasons.append("keyword_mismatch")
+                if keywords & excluded_keywords:
+                    reasons.append("excluded_keyword")
 
         if start is not None or end is not None:
             if movie.release_date is None:

@@ -1,5 +1,6 @@
 #the ollama LLM picks tools until it gets valid filters for a movie request.
 import json
+import sqlite3
 from datetime import date
 
 from httpx import HTTPError
@@ -11,9 +12,9 @@ from agent_tools.native_tools import TOOLS, execute_tool
 
 MODEL = "qwen3:8b"
 
-#only give the model the two tools it needs to build filters
+# Only expose tools needed to resolve genres/topics and construct filters.
 FILTER_TOOLS = [tool for tool in TOOLS if tool["function"]["name"] in (
-    "list_movie_genres", "discover_movies",
+    "list_movie_genres", "search_keywords", "discover_movies",
 )]
 
 #TODAY gets swapped for the real date in get_filters_from_model
@@ -33,6 +34,14 @@ Rules:
   Do not invent preferences, ratings, genres, or parameters.
 - Do not guess genre IDs. If you are not sure of an ID, call list_movie_genres
   first, then use the IDs it returns.
+- For a requested topic or theme, call search_keywords to resolve its name to
+  real keyword IDs. Review the returned names; do not invent IDs, silently drop
+  the theme, or substitute a genre. If no suitable match exists, explain that
+  limitation rather than making an unconstrained discovery call.
+- Use include_keyword_ids/exclude_keyword_ids only for explicitly requested
+  topics/avoidances. keyword_match any/all is independent of genre_match.
+- The application fetches and caches unknown candidate tags before final local
+  keyword checks. You do not need to fetch movie metadata while building filters.
 - Movies can have several genres. Asking for Crime does not exclude Drama,
   Thriller, or anything else.
 - Use exclude_genre_ids only when the user explicitly says to avoid a genre
@@ -105,7 +114,7 @@ def get_filters_from_model(user_request, model=MODEL):
             name = call.function.name
             arguments = dict(call.function.arguments)
             try:
-                if name not in ("list_movie_genres", "discover_movies"):
+                if name not in ("list_movie_genres", "search_keywords", "discover_movies"):
                     raise ValueError(f"Tool {name!r} is not available here")
                 #make a copy so we don't have to undo our own changes later
                 #running page 1 is how we check the filters are valid
@@ -116,6 +125,13 @@ def get_filters_from_model(user_request, model=MODEL):
                 details = error_details(error)
                 last_error = details["message"]
                 result = {"ok": False, "error": details}
+            except sqlite3.Error as error:
+                # Cache lock/write failures previously escaped the program's top-level handler.
+                # Wrap them as AgentError so the CLI exits cleanly without model argument retries.
+                raise AgentError(
+                    "Local movie cache failed. Close other processes using the database, "
+                    "check that data/local is writable and has free disk space, then retry."
+                ) from error
             except (HTTPError, OSError, TMDBError) as error:
                 #TMDB is down, new arguments won't fix that so stop
                 raise AgentError(f"TMDB request failed while checking filters: {error}") from error
@@ -124,3 +140,4 @@ def get_filters_from_model(user_request, model=MODEL):
                     #worked, so these are our filters (page and cache aren't filters)
                     return {k: v for k, v in arguments.items() if k not in ("page", "cache")}
             messages.append({"role": "tool", "tool_name": name, "content": json.dumps(result)})
+    raise AgentError(f"No valid movie filters after 3 model turns. Last error: {last_error or 'No discovery call'}")

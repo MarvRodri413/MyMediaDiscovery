@@ -14,10 +14,36 @@ from media_data_sources.movie_genres import validate_genre_ids
 
 
 @dataclass
+class Keyword:
+    """A TMDB keyword ID and display name; the catalog is open-ended."""
+
+    id: int
+    name: str
+
+
+@dataclass
+class KeywordPage:
+    """One keyword search page, preserving all possible matches."""
+
+    keywords: list[Keyword]
+    page: int = 1
+    has_more: bool = False
+
+
+@dataclass
+class MovieKeywords:
+    """Fetched tags for one movie; an empty list is a known-empty result."""
+
+    tmdb_id: int
+    keywords: list[Keyword]
+    fetched_at: str
+
+
+@dataclass
 class Movie:
     """Normalized metadata identified by TMDB ID; unknown fields stay None.
 
-    An empty genre list means known to have no genres; None means unknown.
+    Empty genre/keyword lists mean known to have no tags; None means unknown.
     vote_average uses TMDB's 0-10 scale, not MovieLens's user-rating scale.
     source identifies the metadata provider, even when read from a local cache.
     """
@@ -35,6 +61,7 @@ class Movie:
     vote_count: int | None = None
     source: str | None = None
     fetched_at: str | None = None
+    keyword_ids: list[int] | None = None
 
 
 @dataclass
@@ -46,6 +73,8 @@ class MovieFilters:
     False, preserving the default exclusion of adult movies.
     Genre selections must contain unique IDs from the supported movie catalog.
     Exclusions must not make the included any/all genre requirement impossible.
+    Keywords use unique positive IDs from an open-ended catalog and an independent
+    any/all matching mode. Keyword exclusions must also leave inclusion possible.
     Date bounds and numeric limits are inclusive. Original language is an ISO
     language code, not the language used to display translated movie metadata.
     include_adult=False excludes adult movies; True permits either value.
@@ -62,6 +91,9 @@ class MovieFilters:
     min_vote_average: float | None = None
     min_vote_count: int | None = None
     include_adult: bool | None = False
+    include_keyword_ids: list[int] | None = field(default_factory=list)
+    exclude_keyword_ids: list[int] | None = field(default_factory=list)
+    keyword_match: Literal["any", "all"] | None = "any"
 
     def __post_init__(self) -> None:
         """Validate new criteria once; use a new record when changing a request."""
@@ -85,6 +117,31 @@ class MovieFilters:
                 f"include_genre_ids impossible with genre_match={self.genre_match!r} "
                 f"(conflicting IDs: {sorted(conflicts)}). "
                 "Recheck the request; exclude genres only when explicitly requested."
+            )
+
+        for name in ("include_keyword_ids", "exclude_keyword_ids"):
+            ids = getattr(self, name)
+            if ids is None:
+                setattr(self, name, [])
+                continue
+            if not isinstance(ids, list) or any(
+                type(keyword_id) is not int or keyword_id <= 0 for keyword_id in ids
+            ):
+                raise ValueError(f"{name} must be a list of positive integer keyword IDs")
+            if len(ids) != len(set(ids)):
+                raise ValueError(f"{name} must not contain duplicate keyword IDs")
+        if self.keyword_match is None:
+            self.keyword_match = "any"
+        if self.keyword_match not in ("any", "all"):
+            raise ValueError("keyword_match must be 'any' or 'all'")
+        included_keywords = set(self.include_keyword_ids)
+        excluded_keywords = set(self.exclude_keyword_ids)
+        conflicts = included_keywords & excluded_keywords
+        if conflicts and (self.keyword_match == "all" or included_keywords <= excluded_keywords):
+            raise ValueError(
+                "Contradictory keyword filters: exclude_keyword_ids makes "
+                f"include_keyword_ids impossible with keyword_match={self.keyword_match!r} "
+                f"(conflicting IDs: {sorted(conflicts)})."
             )
 
         for name in ("release_date_from", "release_date_to"):
