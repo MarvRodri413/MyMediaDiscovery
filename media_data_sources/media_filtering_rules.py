@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 from datetime import date
 
-from models import FilterResult, Movie, MovieFilters, RejectedMovie
+from models import FilterResult, Movie, MovieFilters, RejectedMovie, validate_movie_keyword_ids
 
 
 def _parse_date(value: str, name: str) -> date:
@@ -48,6 +48,8 @@ def filter_movies(
     result = FilterResult()
 
     for movie in movies:
+        # Movie records are mutable; recheck metadata before any eligibility or ID checks.
+        validate_movie_keyword_ids(movie.keyword_ids)
         if movie.tmdb_id in excluded_ids:
             result.rejected_movies.append(RejectedMovie(movie, ["excluded_id"]))
             continue

@@ -9,8 +9,10 @@ and tops up from TMDB when needed. With keyword constraints, it fetches and cach
 unknown tags before final local checks. Known-empty tags are reused. Each run is
 limited to 30 movie-keyword lookups, with 10 candidates enriched per fetched page
 and at most three TMDB pages. Cached enrichment also inspects at most three local
-pages per pass. It returns verified matches, including fewer results or none when
-metadata cannot be obtained. Runtime details are reused when already cached.
+pages per pass. A retrieval/enrichment failure returns verified nonempty partial
+results with a warning; if no verified results remain, it reports an actionable
+error and exits nonzero. Successful empty searches still exit zero. Runtime
+details are reused when already cached.
 There are no saved preferences or scoring yet; the application displays five
 results in local database order.
 

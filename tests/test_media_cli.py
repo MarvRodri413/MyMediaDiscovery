@@ -180,6 +180,44 @@ class MediaCLITests(unittest.TestCase):
                 self.assertEqual(result["data"], native)
                 self.assertEqual([movie["tmdb_id"] for movie in native["eligible_movies"]], expected)
 
+    def test_keyword_filters_agree_across_cli_local_native_and_saved_results(self):
+        movies = [
+            replace(self.movie, genre_ids=[27, 80], keyword_ids=[2383]),
+            replace(self.movie, tmdb_id=2, genre_ids=[27], keyword_ids=[11001]),
+            replace(self.movie, tmdb_id=3, genre_ids=[80], keyword_ids=[2383, 11001]),
+            replace(self.movie, tmdb_id=4, genre_ids=[27, 80], keyword_ids=None),
+            replace(self.movie, tmdb_id=5, genre_ids=[27, 80], keyword_ids=[]),
+        ]
+        upsert_movies(self.db, movies)
+        status, saved_page = self.invoke(["local", "--db", str(self.db)])
+        self.assertEqual(status, 0)
+        cases = [
+            ({"include_genre_ids": [27, 80], "genre_match": "all",
+              "include_keyword_ids": [2383, 11001], "keyword_match": "any"}, [603]),
+            ({"include_genre_ids": [27, 80], "genre_match": "any",
+              "include_keyword_ids": [2383, 11001], "keyword_match": "all"}, [3]),
+            ({"include_genre_ids": [27], "exclude_keyword_ids": [2383]}, [2, 5]),
+        ]
+        with patch("agent_tools.native_tools.DEFAULT_DB_PATH", self.db), \
+                patch("agent_tools.native_tools.TMDBClient") as native_api, \
+                patch("agent_tools.media.TMDBClient") as cli_api:
+            for filters, expected in cases:
+                with self.subTest(filters=filters):
+                    encoded = json.dumps(filters)
+                    status, local = self.invoke(["local", "--db", str(self.db), "--filters", encoded])
+                    self.assertEqual(status, 0)
+                    self.assertEqual(local["data"], execute_tool("query_local_movies", filters))
+                    self.assertEqual([movie["tmdb_id"] for movie in local["data"]["movies"]], expected)
+                    status, filtered = self.invoke(["filter", "--input", "-", "--filters", encoded],
+                                                   json.dumps(saved_page))
+                    self.assertEqual(status, 0)
+                    self.assertEqual(filtered["data"], execute_tool("filter_movies", {
+                        "movies": saved_page["data"]["movies"], **filters,
+                    }))
+                    self.assertEqual([movie["tmdb_id"] for movie in filtered["data"]["eligible_movies"]], expected)
+            native_api.assert_not_called()
+            cli_api.assert_not_called()
+
     def test_bad_arguments_and_failed_inputs_return_json_errors(self):
         calls = [
             (["search"], ""),

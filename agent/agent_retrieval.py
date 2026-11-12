@@ -77,6 +77,29 @@ def fetch_more(filters, page, attempted_keyword_ids=None):
     return result["has_more"]
 
 
+def _verified_partial_or_error(filters, error, operation, previous_movies):
+    """A failed search may return verified matches, but never a successful empty fallback."""
+    if isinstance(error, AgentError):
+        if not isinstance(error.__cause__, sqlite3.Error):
+            raise error
+        error = error.__cause__
+    try:
+        movies = search_local(filters)
+    except AgentError as cache_error:
+        if not isinstance(cache_error.__cause__, sqlite3.Error):
+            raise
+        # A cache read failure does not invalidate an already verified snapshot.
+        movies = previous_movies
+    if movies:
+        print(f"Warning: {operation} failed; returning {len(movies)} verified cached movies.")
+        return movies
+    raise AgentError(
+        f"{operation} failed and no verified movie results are available. "
+        "Check TMDB availability and credentials, close other cache writers, "
+        "check that data/local is writable, then retry."
+    ) from error
+
+
 #local first, then top up from TMDB until we have enough
 def find_movies(filters, want=10, max_attempts=3):
     try:
@@ -84,23 +107,22 @@ def find_movies(filters, want=10, max_attempts=3):
     except (TypeError, ValueError) as error:
         raise AgentError(f"Local search rejected the filters {filters}: {error}") from error
     attempted_keyword_ids = set()
+    verified_movies = []
     #try up to 3 times, grabbing a new page of TMDB each time
     for attempt in range(max_attempts):
         try:
             _enrich_cached_keywords(filters, attempted_keyword_ids)
-            movies = search_local(filters)
-            print("Attempt", attempt, "found", len(movies), "movies")
-            if len(movies) >= want:
-                return movies
+            verified_movies = search_local(filters)
+            print("Attempt", attempt, "found", len(verified_movies), "movies")
+            if len(verified_movies) >= want:
+                return verified_movies
             if not fetch_more(filters, page=attempt + 1, attempted_keyword_ids=attempted_keyword_ids):
                 break
-        except (HTTPError, OSError, sqlite3.Error, TMDBError) as error:
-            #TMDB or the cache failed so just use what we already have
-            print("Fetch failed, using what we have:", error)
-            return search_local(filters)
+        except (HTTPError, OSError, sqlite3.Error, TMDBError, AgentError) as error:
+            return _verified_partial_or_error(filters, error, "Movie retrieval", verified_movies)
     # Include candidates from the last fetch, subject to the same global budget.
     try:
         _enrich_cached_keywords(filters, attempted_keyword_ids)
-    except (HTTPError, OSError, sqlite3.Error, TMDBError) as error:
-        print("Keyword fetch failed, using verified cached movies:", error)
-    return search_local(filters)
+        return search_local(filters)
+    except (HTTPError, OSError, sqlite3.Error, TMDBError, AgentError) as error:
+        return _verified_partial_or_error(filters, error, "Final keyword enrichment", verified_movies)

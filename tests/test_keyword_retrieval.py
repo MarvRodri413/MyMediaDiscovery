@@ -2,9 +2,10 @@
 
 import io
 import os
+import runpy
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -86,6 +87,18 @@ class KeywordRetrievalTests(unittest.TestCase):
     def keyword_calls(self):
         return [path for path, _ in self.calls if path.endswith("/keywords")]
 
+    def run_top_level(self):
+        output, errors = io.StringIO(), io.StringIO()
+        status = 0
+        with patch("sys.argv", ["agent.agent_loop", "movies about feminism"]), \
+                patch.object(agent_filters, "get_filters_from_model", return_value={"include_keyword_ids": [2383]}), \
+                redirect_stdout(output), redirect_stderr(errors):
+            try:
+                runpy.run_path(agent_loop.__file__, run_name="__main__")
+            except SystemExit as error:
+                status = error.code
+        return status, output.getvalue(), errors.getvalue()
+
     def test_agent_resolves_theme_enriches_empty_cache_and_returns_matches(self):
         self.assertFalse(self.db.exists())
         responses = [tool_response("search_keywords", {"query": "feminism"}),
@@ -134,15 +147,15 @@ class KeywordRetrievalTests(unittest.TestCase):
         self.assertEqual([movie["tmdb_id"] for movie in movies], [1])
         self.assertEqual(get_local_movie(self.db, 1).keyword_ids, [2383])
         self.assertIsNone(get_local_movie(self.db, 2).keyword_ids)
-        self.assertIn("Fetch failed", output.getvalue())
+        self.assertIn("Warning:", output.getvalue())
         self.assertNotIn("test-key", output.getvalue())
         self.assertEqual(self.http.close.call_count, self.session_factory.call_count)
 
     def test_malformed_keyword_response_is_not_cached_or_treated_as_a_match(self):
         self.keyword_failures[1] = {"id": 1, "keywords": [{"id": True, "name": "private-response"}]}
-        with redirect_stdout(io.StringIO()) as output:
-            movies = agent_retrieval.find_movies({"include_keyword_ids": [2383]})
-        self.assertEqual(movies, [])
+        with redirect_stdout(io.StringIO()) as output, self.assertRaises(AgentError) as caught:
+            agent_retrieval.find_movies({"include_keyword_ids": [2383]})
+        self.assertIsInstance(caught.exception.__cause__, TMDBError)
         self.assertIsNone(get_local_movie(self.db, 1).keyword_ids)
         self.assertNotIn("private-response", output.getvalue())
         self.assertNotIn("test-key", output.getvalue())
@@ -177,9 +190,40 @@ class KeywordRetrievalTests(unittest.TestCase):
 
     def test_empty_discovery_returns_no_matches_without_enrichment(self):
         self.pages = {1: []}
-        with redirect_stdout(io.StringIO()):
-            self.assertEqual(agent_retrieval.find_movies({"include_keyword_ids": [2383]}), [])
+        status, output, errors = self.run_top_level()
+        self.assertEqual(status, 0)
+        self.assertIn("No movies found", output)
+        self.assertNotIn("Warning:", output)
+        self.assertEqual(errors, "")
         self.assertEqual([path for path, _ in self.calls], ["discover/movie"])
+
+    def test_top_level_keyword_outage_with_unverified_cache_exits_nonzero(self):
+        upsert_movies(self.db, [Movie(1, "Unknown keywords", adult=False, runtime_minutes=100)])
+        self.keyword_failures[1] = 503
+        status, output, errors = self.run_top_level()
+        self.assertEqual(status, 1)
+        self.assertIn("Error:", output)
+        self.assertIn("retry", output)
+        self.assertNotIn("No movies found", output)
+        self.assertNotIn("Traceback", output + errors)
+        self.assertNotIn("test-key", output + errors)
+        self.assertIsNone(get_local_movie(self.db, 1).keyword_ids)
+        self.assertEqual(self.http.close.call_count, self.session_factory.call_count)
+
+    def test_top_level_final_enrichment_outage_exits_nonzero_without_false_no_match(self):
+        self.pages = {1: [1, 2]}
+        self.keywords[1] = []
+        self.keyword_failures[2] = 503
+        with patch.object(agent_retrieval, "ENRICHMENT_BATCH_SIZE", 1):
+            status, output, errors = self.run_top_level()
+        self.assertEqual(status, 1)
+        self.assertIn("Final keyword enrichment", output)
+        self.assertIn("retry", output)
+        self.assertNotIn("No movies found", output)
+        self.assertNotIn("Traceback", output + errors)
+        self.assertEqual(get_local_movie(self.db, 1).keyword_ids, [])
+        self.assertIsNone(get_local_movie(self.db, 2).keyword_ids)
+        self.assertEqual(self.http.close.call_count, self.session_factory.call_count)
 
     def test_model_keyword_lookup_failure_is_a_service_error_without_argument_retry(self):
         with patch.object(agent_filters, "Client") as model, patch.object(native_tools, "TMDBClient") as api:

@@ -13,6 +13,15 @@ from typing import Literal
 from media_data_sources.movie_genres import validate_genre_ids
 
 
+def validate_movie_keyword_ids(keyword_ids: list[int] | None) -> None:
+    """Validate movie metadata without rejecting duplicate IDs or known-empty tags."""
+    if keyword_ids is not None and (
+        not isinstance(keyword_ids, list)
+        or any(type(keyword_id) is not int or keyword_id <= 0 for keyword_id in keyword_ids)
+    ):
+        raise ValueError("keyword_ids must be None or a list of positive integers")
+
+
 @dataclass
 class Keyword:
     """A TMDB keyword ID and display name; the catalog is open-ended."""
@@ -62,6 +71,9 @@ class Movie:
     source: str | None = None
     fetched_at: str | None = None
     keyword_ids: list[int] | None = None
+
+    def __post_init__(self) -> None:
+        validate_movie_keyword_ids(self.keyword_ids)
 
 
 @dataclass

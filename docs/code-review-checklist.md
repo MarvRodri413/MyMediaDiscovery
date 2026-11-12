@@ -112,6 +112,17 @@ does not imply that the implementation has been reviewed or tested.
 - [ ] Check redundant tests while preserving useful coverage of different interfaces.
 - [ ] Report duplication with concrete impact; avoid unrelated refactoring.
 
+## 13. Redundant conditions and excessive defensive checks
+
+- [ ] Give each validation condition a distinct purpose tied to a supported input contract or failure mode.
+- [ ] Identify equivalent checks, overlapping conditions, and conditions already implied by earlier checks at the same boundary.
+- [ ] Validate untrusted inputs at clear boundaries and reuse shared validators instead of copying predicates across layers.
+- [ ] Let internal helpers rely on established guarantees unless they receive mutable data, have independent entry points, or cross another trust boundary.
+- [ ] Distinguish justified revalidation from redundancy; document why a repeated check is needed when the reason is not obvious.
+- [ ] Avoid speculative guards, fallback branches, and exception handling for states the supported workflow cannot produce.
+- [ ] Do not require extra production checks solely to accommodate mocks that violate an internal function's contract.
+- [ ] Report unnecessary defensive complexity separately from functional defects, and suggest the smallest simplification that preserves safety.
+
 ## Review report
 
 - [ ] Report actionable findings by severity with precise file/line references.
