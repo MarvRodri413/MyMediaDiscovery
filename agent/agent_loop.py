@@ -11,14 +11,12 @@ from user_profile.preferences import run_preference_menu
 
 #get filters from the model, then find movies with them
 def run(user_request):
-    if not user_request.strip():
-        raise ValueError("Supply a nonempty movie request")
-
     # Settings can be edited without importing or contacting the model.
-    from agent.agent_filters import get_filters_from_model
+    from agent.request_context import build_request_context
     from agent.agent_retrieval import find_movies
 
-    filters = get_filters_from_model(user_request)
+    context = build_request_context(user_request)
+    filters = context.hard_filters
     print("Filters:", filters)
     #only show the top 5
     return find_movies(filters)[:5]

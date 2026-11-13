@@ -1,21 +1,29 @@
 #the ollama LLM picks tools until it gets valid filters for a movie request.
 import json
-import sqlite3
 from datetime import date
 
 from httpx import HTTPError
-from jsonschema import ValidationError
+from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 from ollama import Client, ResponseError
 from media_data_sources.tmdb_api_client import TMDBError
 from agent.errors import AgentError
-from agent_tools.native_tools import TOOLS, execute_tool
+from agent_tools.native_tools import FILTER_SCHEMA, TOOLS, execute_tool
+from models import MovieFilters
 
 MODEL = "qwen3:8b"
 
 # Only expose tools needed to resolve genres/topics and construct filters.
 FILTER_TOOLS = [tool for tool in TOOLS if tool["function"]["name"] in (
-    "list_movie_genres", "search_keywords", "discover_movies",
-)]
+    "list_movie_genres", "search_keywords",
+)] + [{
+    "type": "function",
+    "function": {
+        "name": "submit_movie_filters",
+        "description": "Submit only the user's explicit hard movie constraints. Validates locally; does not retrieve or cache movies.",
+        "parameters": FILTER_SCHEMA,
+    },
+}]
+_FILTER_VALIDATOR = Draft202012Validator(FILTER_SCHEMA, format_checker=FormatChecker())
 
 #TODAY gets swapped for the real date in get_filters_from_model
 SYSTEM_PROMPT = """You turn a movie request into filters by calling tools.
@@ -23,21 +31,24 @@ SYSTEM_PROMPT = """You turn a movie request into filters by calling tools.
 Today's date is TODAY. Use it to work out relative dates like "recent",
 "this year", "last year", or "in the last 5 years", and write dates as YYYY-MM-DD.
 
-Your job is to call discover_movies once with the filters the user
+Your job is to call submit_movie_filters once with the filters the user
 explicitly asked for. The application handles searching, paging, caching, and
 choosing which movies to show. Never write movie titles or recommendations.
+Submitting filters only validates them locally; it does not search for movies.
 
 Rules:
 - Movies only. For TV series, books, or anything else, say that is not
-  supported and do not call discover_movies.
+  supported and do not call submit_movie_filters.
 - Only include a filter if the user asked for it. Leave everything else out.
   Do not invent preferences, ratings, genres, or parameters.
+- Filters are hard requirements for this request. Do not turn a soft "prefer"
+  statement into an eligibility constraint. Saved settings are handled separately.
 - Do not guess genre IDs. If you are not sure of an ID, call list_movie_genres
   first, then use the IDs it returns.
 - For a requested topic or theme, call search_keywords to resolve its name to
   real keyword IDs. Review the returned names; do not invent IDs, silently drop
   the theme, or substitute a genre. If no suitable match exists, explain that
-  limitation rather than making an unconstrained discovery call.
+  limitation rather than submitting unconstrained filters.
 - Use include_keyword_ids/exclude_keyword_ids only for explicitly requested
   topics/avoidances. keyword_match any/all is independent of genre_match.
 - The application fetches and caches unknown candidate tags before final local
@@ -60,9 +71,9 @@ Rules:
   the tool again. Do not repeat the same call.
 
 Examples:
-"recommend crime movies" -> discover_movies {"include_genre_ids": [80]}
-"crime movies but no comedy" -> discover_movies {"include_genre_ids": [80], "exclude_genre_ids": [35]}
-"a funny movie under 100 minutes" -> discover_movies {"include_genre_ids": [35], "max_runtime_minutes": 100}
+"recommend crime movies" -> submit_movie_filters {"include_genre_ids": [80]}
+"crime movies but no comedy" -> submit_movie_filters {"include_genre_ids": [80], "exclude_genre_ids": [35]}
+"a funny movie under 100 minutes" -> submit_movie_filters {"include_genre_ids": [35], "max_runtime_minutes": 100}
 "a TV show about space" -> reply that only movies are supported, no tool call
 """
 
@@ -114,30 +125,22 @@ def get_filters_from_model(user_request, model=MODEL):
             name = call.function.name
             arguments = dict(call.function.arguments)
             try:
-                if name not in ("list_movie_genres", "search_keywords", "discover_movies"):
+                if name == "submit_movie_filters":
+                    _FILTER_VALIDATOR.validate(arguments)
+                    # Schema checks structure; MovieFilters checks contradictions
+                    # and the shared semantic rules, without data access.
+                    MovieFilters(**arguments)
+                    return arguments
+                if name not in ("list_movie_genres", "search_keywords"):
                     raise ValueError(f"Tool {name!r} is not available here")
-                #make a copy so we don't have to undo our own changes later
-                #running page 1 is how we check the filters are valid
-                call_args = {**arguments, "page": 1, "cache": True} if name == "discover_movies" else arguments
-                result = execute_tool(name, call_args)
+                result = execute_tool(name, arguments)
             except (ValidationError, ValueError, TypeError) as error:
                 #bad arguments, send the error back so the model can fix it
                 details = error_details(error)
                 last_error = details["message"]
                 result = {"ok": False, "error": details}
-            except sqlite3.Error as error:
-                # Cache lock/write failures previously escaped the program's top-level handler.
-                # Wrap them as AgentError so the CLI exits cleanly without model argument retries.
-                raise AgentError(
-                    "Local movie cache failed. Close other processes using the database, "
-                    "check that data/local is writable and has free disk space, then retry."
-                ) from error
             except (HTTPError, OSError, TMDBError) as error:
                 #TMDB is down, new arguments won't fix that so stop
-                raise AgentError(f"TMDB request failed while checking filters: {error}") from error
-            else:
-                if name == "discover_movies":
-                    #worked, so these are our filters (page and cache aren't filters)
-                    return {k: v for k, v in arguments.items() if k not in ("page", "cache")}
+                raise AgentError(f"TMDB request failed while resolving filters: {error}") from error
             messages.append({"role": "tool", "tool_name": name, "content": json.dumps(result)})
-    raise AgentError(f"No valid movie filters after 3 model turns. Last error: {last_error or 'No discovery call'}")
+    raise AgentError(f"No valid movie filters after 3 model turns. Last error: {last_error or 'No filter submission'}")

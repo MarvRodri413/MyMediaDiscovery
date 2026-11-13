@@ -1,4 +1,4 @@
-"""Service/cache failures must stop the agent rather than trigger argument repair."""
+"""Filter interpretation validates locally; only explicit topic lookups use TMDB."""
 
 import io
 import runpy
@@ -14,13 +14,13 @@ from agent import agent_filters
 from agent.errors import AgentError
 from agent_tools import native_tools
 from media_data_sources.tmdb_api_client import TMDBClient, TMDBError
-from models import Movie, MovieFilters, MoviePage
+from user_profile import preferences
 
 
-def discovery_response():
+def filter_response(name="submit_movie_filters", arguments=None):
     return ChatResponse.model_validate({
         "message": {"role": "assistant", "content": "", "tool_calls": [
-            {"function": {"name": "discover_movies", "arguments": {"include_genre_ids": [27]}}},
+            {"function": {"name": name, "arguments": {} if arguments is None else arguments}},
         ]},
     })
 
@@ -39,27 +39,45 @@ class AgentFilterFailureTests(unittest.TestCase):
                 agent_filters.get_filters_from_model("movies about feminism")
             self.assertEqual(model.return_value.chat.call_count, 3)
 
-    def test_database_errors_are_actionable_and_not_sent_to_model_for_repair(self):
-        page = MoviePage([Movie(1, "Example", adult=False)], "tmdb", MovieFilters())
-        for error in (sqlite3.OperationalError("database is locked"),
-                      sqlite3.OperationalError("attempt to write a readonly database"),
-                      sqlite3.IntegrityError("write failure")):
-            with self.subTest(error=error), patch.object(agent_filters, "Client") as model, \
-                    patch.object(native_tools, "TMDBClient") as api, \
-                    patch.object(native_tools, "upsert_movies", side_effect=error):
-                model.return_value.chat.return_value = discovery_response()
-                api.return_value.discover_movies.return_value = page
-                with self.assertRaises(AgentError) as caught:
-                    agent_filters.get_filters_from_model("horror movies")
-                self.assertIn("cache failed", str(caught.exception))
-                self.assertIn("writable", str(caught.exception))
-                self.assertIn("retry", str(caught.exception))
-                self.assertIs(caught.exception.__cause__, error)
-                model.return_value.chat.assert_called_once()
-                api.return_value.close.assert_called_once()
+    def test_filter_submission_needs_no_tmdb_or_movie_cache(self):
+        with patch.object(agent_filters, "Client") as model, \
+                patch.object(native_tools, "TMDBClient") as api, \
+                patch.object(native_tools, "upsert_movies") as save, \
+                patch.object(agent_filters, "execute_tool") as execute:
+            model.return_value.chat.return_value = filter_response(arguments={"include_genre_ids": [27]})
+            self.assertEqual(agent_filters.get_filters_from_model("horror movies"), {"include_genre_ids": [27]})
+            exposed = {tool["function"]["name"] for tool in model.return_value.chat.call_args.kwargs["tools"]}
+            self.assertEqual(exposed, {"submit_movie_filters", "list_movie_genres", "search_keywords"})
+            api.assert_not_called()
+            save.assert_not_called()
+            execute.assert_not_called()
+
+    def test_invalid_submissions_are_repaired_locally_before_return(self):
+        for invalid in ({"include_genre_ids": [999]}, {"include_genre_ids": [27, 27]},
+                        {"include_genre_ids": [27], "exclude_genre_ids": [27]},
+                        {"include_keyword_ids": [True]}, {"max_runtime_minutes": 100.0},
+                        {"max_runtime_minutes": -1}, {"release_date_from": "not-a-date"},
+                        {"release_date_from": "2021-01-01", "release_date_to": "2020-01-01"},
+                        {"page": 1}, {"cache": True}, {"unknown": 1}):
+            with self.subTest(invalid=invalid), patch.object(agent_filters, "Client") as model, \
+                    patch.object(agent_filters, "execute_tool") as execute:
+                model.return_value.chat.side_effect = [filter_response(arguments=invalid), filter_response()]
+                self.assertEqual(agent_filters.get_filters_from_model("movies"), {})
+                self.assertEqual(model.return_value.chat.call_count, 2)
                 messages = model.return_value.chat.call_args.kwargs["messages"]
-                self.assertFalse(any(isinstance(message, dict) and message.get("role") == "tool"
-                                     for message in messages))
+                self.assertTrue(any(isinstance(message, dict) and message.get("role") == "tool"
+                                    and '"ok": false' in message["content"] for message in messages))
+                execute.assert_not_called()
+
+    def test_model_cannot_dispatch_movie_retrieval_during_parsing(self):
+        for name in ("discover_movies", "get_movie_details", "query_local_movies"):
+            with self.subTest(name=name), patch.object(agent_filters, "Client") as model, \
+                    patch.object(agent_filters, "execute_tool") as execute:
+                model.return_value.chat.return_value = filter_response(name)
+                with self.assertRaisesRegex(AgentError, "not available here"):
+                    agent_filters.get_filters_from_model("movies")
+                self.assertEqual(model.return_value.chat.call_count, 3)
+                execute.assert_not_called()
 
     def test_malformed_keyword_response_is_a_service_failure_with_cleanup(self):
         secret = "private-response-content"
@@ -74,7 +92,7 @@ class AgentFilterFailureTests(unittest.TestCase):
             session.return_value.close.assert_called_once()
         with patch.object(agent_filters, "Client") as model, \
                 patch.object(agent_filters, "execute_tool", side_effect=invalid.exception) as execute:
-            model.return_value.chat.return_value = discovery_response()
+            model.return_value.chat.return_value = filter_response("search_keywords", {"query": "feminism"})
             with self.assertRaises(AgentError) as caught:
                 agent_filters.get_filters_from_model("horror movies")
             self.assertIn("TMDB request failed", str(caught.exception))
@@ -83,24 +101,22 @@ class AgentFilterFailureTests(unittest.TestCase):
             model.return_value.chat.assert_called_once()
             execute.assert_called_once()
 
-    def test_top_level_handler_reports_cache_failure_and_exits_cleanly(self):
-        page = MoviePage([Movie(1, "Example", adult=False)], "tmdb", MovieFilters())
+    def test_top_level_cache_failure_is_reported_from_retrieval_after_parsing(self):
         with patch.object(agent_filters, "Client") as model, \
                 patch.object(native_tools, "TMDBClient") as api, \
-                patch.object(native_tools, "upsert_movies", side_effect=sqlite3.OperationalError("database is locked")), \
-                patch("agent.agent_retrieval.find_movies") as retrieve, \
+                patch("agent.agent_retrieval.query_local_movies", side_effect=sqlite3.OperationalError("database is locked")), \
+                patch.object(preferences, "load_preferences", return_value=preferences.default_preferences()), \
                 patch("sys.argv", ["agent.agent_loop", "horror movies"]):
-            model.return_value.chat.return_value = discovery_response()
-            api.return_value.discover_movies.return_value = page
+            model.return_value.chat.return_value = filter_response(arguments={"include_genre_ids": [27]})
             output = io.StringIO()
             with redirect_stdout(output), self.assertRaises(SystemExit) as caught:
                 runpy.run_path(str(Path(agent_filters.__file__).with_name("agent_loop.py")), run_name="__main__")
             self.assertEqual(caught.exception.code, 1)
-            self.assertIn("Error: Local movie cache failed", output.getvalue())
+            self.assertIn("Error: Movie retrieval failed", output.getvalue())
+            self.assertIn("retry", output.getvalue())
             self.assertNotIn("Traceback", output.getvalue())
-            retrieve.assert_not_called()
             model.return_value.chat.assert_called_once()
-            api.return_value.close.assert_called_once()
+            api.assert_not_called()
 
 
 if __name__ == "__main__":

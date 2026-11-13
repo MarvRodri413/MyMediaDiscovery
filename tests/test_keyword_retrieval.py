@@ -18,6 +18,7 @@ from agent_tools import native_tools
 from media_data_sources.local_movie_store import get_local_movie, upsert_movies
 from media_data_sources.tmdb_api_client import TMDBError
 from models import Movie
+from user_profile import preferences
 
 
 def tool_response(name, arguments):
@@ -36,6 +37,7 @@ class KeywordRetrievalTests(unittest.TestCase):
         for patcher in (
             patch.object(native_tools, "DEFAULT_DB_PATH", self.db),
             patch.dict(os.environ, {"TMDB_API_KEY": "test-key"}),
+            patch.object(preferences, "DEFAULT_PREFERENCES_PATH", self.db.parent / "preferences.json"),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -102,17 +104,19 @@ class KeywordRetrievalTests(unittest.TestCase):
     def test_agent_resolves_theme_enriches_empty_cache_and_returns_matches(self):
         self.assertFalse(self.db.exists())
         responses = [tool_response("search_keywords", {"query": "feminism"}),
-                     tool_response("discover_movies", {"include_genre_ids": [27], "include_keyword_ids": [2383]})]
+                     tool_response("submit_movie_filters", {"include_genre_ids": [27], "include_keyword_ids": [2383]})]
         with patch.object(agent_filters, "Client") as model, redirect_stdout(io.StringIO()):
             model.return_value.chat.side_effect = responses
             movies = agent_loop.run("horror movies about feminism")
             self.assertEqual(model.return_value.chat.call_count, 2)
             exposed = {tool["function"]["name"] for tool in model.return_value.chat.call_args.kwargs["tools"]}
             self.assertIn("search_keywords", exposed)
+            self.assertNotIn("discover_movies", exposed)
         self.assertEqual([movie["tmdb_id"] for movie in movies], [1, 2])
         self.assertTrue(all(movie["keyword_ids"] == [2383] for movie in movies))
         self.assertEqual(get_local_movie(self.db, 3).keyword_ids, [])
         self.assertEqual(self.keyword_calls(), ["movie/1/keywords", "movie/2/keywords", "movie/3/keywords"])
+        self.assertEqual([path for path, _ in self.calls].count("discover/movie"), 1)
         self.assertEqual(self.http.close.call_count, self.session_factory.call_count)
 
     def test_retrieval_enriches_candidates_fetched_after_empty_local_search(self):
@@ -139,6 +143,17 @@ class KeywordRetrievalTests(unittest.TestCase):
         self.assertEqual([movie["tmdb_id"] for movie in included], [1])
         self.assertEqual([movie["tmdb_id"] for movie in excluded], [2])
         self.session_factory.assert_not_called()
+
+    def test_full_agent_uses_ready_cache_without_validation_fetch_or_write(self):
+        upsert_movies(self.db, [Movie(movie_id, f"Cached {movie_id}", adult=False,
+                                     genre_ids=[27], runtime_minutes=100) for movie_id in range(1, 11)])
+        with patch.object(agent_filters, "Client") as model, \
+                patch.object(native_tools, "upsert_movies") as save, redirect_stdout(io.StringIO()):
+            model.return_value.chat.return_value = tool_response("submit_movie_filters", {"include_genre_ids": [27]})
+            result = agent_loop.run("horror movies")
+        self.assertEqual([movie["tmdb_id"] for movie in result], [1, 2, 3, 4, 5])
+        self.session_factory.assert_not_called()
+        save.assert_not_called()
 
     def test_keyword_failures_return_only_verified_partial_matches(self):
         self.keyword_failures[2] = 503

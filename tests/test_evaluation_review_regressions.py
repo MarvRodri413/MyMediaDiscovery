@@ -17,6 +17,7 @@ from agent_tools import media, native_tools
 from media_data_sources.media_filtering_rules import filter_movies
 from media_data_sources.tmdb_api_client import TMDBError
 from models import Movie, MovieFilters
+from user_profile import preferences
 
 
 class KeywordMetadataValidationTests(unittest.TestCase):
@@ -81,6 +82,7 @@ class RetrievalFailureStatusTests(unittest.TestCase):
         status = 0
         with patch("sys.argv", ["agent.agent_loop", "movies about feminism"]), \
                 patch("agent.agent_filters.get_filters_from_model", return_value={"include_keyword_ids": [2383]}), \
+                patch.object(preferences, "load_preferences", return_value=preferences.default_preferences()), \
                 redirect_stdout(output), redirect_stderr(errors):
             try:
                 runpy.run_path(str(Path(agent_loop.__file__)), run_name="__main__")

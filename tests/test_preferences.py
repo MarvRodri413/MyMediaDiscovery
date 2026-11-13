@@ -272,15 +272,15 @@ with TemporaryDirectory() as directory:
                 run.assert_called_once_with(request)
                 menu.assert_not_called()
 
-    def test_movie_requests_do_not_read_settings_or_add_preference_filters(self):
+    def test_movie_requests_read_settings_without_adding_preference_filters(self):
         filters = {"include_genre_ids": [27], "max_runtime_minutes": 120}
         candidates = [{"tmdb_id": movie_id} for movie_id in [6, 3, 2, 8, 4, 9]]
         with patch("agent.agent_filters.get_filters_from_model", return_value=filters), \
                 patch("agent.agent_retrieval.find_movies", return_value=candidates) as retrieve, \
-                patch.object(preferences, "load_preferences") as load, redirect_stdout(io.StringIO()):
+                patch.object(preferences, "load_preferences", return_value=preferences.default_preferences()) as load, redirect_stdout(io.StringIO()):
             self.assertEqual(agent_loop.run("horror under two hours"), candidates[:5])
         retrieve.assert_called_once_with(filters)
-        load.assert_not_called()
+        load.assert_called_once()
 
 
 if __name__ == "__main__":

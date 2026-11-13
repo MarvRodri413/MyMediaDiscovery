@@ -38,8 +38,10 @@ runpy.run_module('agent.agent_loop', run_name='__main__')
         output = self.run_without_fcntl("""
 from unittest.mock import patch
 from agent import agent_loop
+from user_profile import preferences
 movie = {'title': 'Example', 'release_date': '2020-01-01', 'runtime_minutes': 90}
 with patch('agent.agent_filters.get_filters_from_model', return_value={'include_genre_ids': [80]}), \
+     patch.object(preferences, 'load_preferences', return_value=preferences.default_preferences()), \
      patch('agent.agent_retrieval.find_movies', return_value=[movie]) as retrieve:
     assert agent_loop.main(['crime movies']) == 0
     retrieve.assert_called_once_with({'include_genre_ids': [80]})

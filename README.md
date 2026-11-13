@@ -4,7 +4,18 @@ Our application uses the users media preferences to recommend new shows, movies,
 ## Movie retrieval demo
 
 The current application entry point is `python -m agent.agent_loop "your request"`.
-It exposes keyword search while interpreting themes, retrieves local candidates,
+Before retrieval, `build_request_context()` loads validated local settings (all
+unset when missing) alongside the original request and its hard filters. These
+remain separate: a saved soft preference never becomes an eligibility constraint.
+Invalid saved settings produce a clear error without changing the file.
+
+The parser submits constraints through the agent-only `submit_movie_filters`
+tool, reusing the shared filter schema and `MovieFilters` validation locally.
+It does not discover or cache movie candidates during parsing. Genre lookup is
+offline; resolving an explicitly requested theme can still call TMDB keyword
+search. The native data tool `discover_movies` retains its actual retrieval behavior.
+
+The application retrieves local candidates
 and tops up from TMDB when needed. With keyword constraints, it fetches and caches
 unknown tags before final local checks. Known-empty tags are reused. Each run is
 limited to 30 movie-keyword lookups, with 10 candidates enriched per fetched page
