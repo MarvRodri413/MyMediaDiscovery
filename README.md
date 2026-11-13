@@ -13,8 +13,54 @@ pages per pass. A retrieval/enrichment failure returns verified nonempty partial
 results with a warning; if no verified results remain, it reports an actionable
 error and exits nonzero. Successful empty searches still exit zero. Runtime
 details are reused when already cached.
-There are no saved preferences or scoring yet; the application displays five
-results in local database order.
+The application displays five results in local database order. Explicit settings
+can now be saved separately; scoring is not implemented and those settings do not
+change retrieval, hard filters, or result ordering yet.
+
+### Explicit preference settings
+
+```bash
+python -m agent.agent_loop -p
+python -m agent.agent_loop --preferences
+```
+
+The menu edits release freshness, runtime, rating importance, popularity, and
+per-genre/per-theme affinities on a 1–10 scale. Every value starts at **No preference**
+(`null`), including missing genre/theme entries. The menu shows each scale's
+direction: freshness means release recency; low rating importance means ratings
+have little influence. It does not mean preferring poorly rated movies.
+
+Enter `clear` to unset an individual value, `7` to reset all, `s` to save and exit,
+or `c` to cancel. Changes are saved only on `s`; cancelling or interrupting during
+editing leaves the saved file untouched. If a save is interrupted, the message
+reports whether it completed or may have completed; reload before editing again.
+Neither save nor cancel starts a recommendation request.
+Settings live in the Git-ignored per-device `data/local/preferences.json`.
+Malformed settings produce an error without overwriting the file. Saving validates
+the complete version-1 schema and atomically replaces the previous file.
+Multiple menus may remain open, but a stale save is rejected even for edits to
+different fields. Reload and reapply the edits; settings are not merged automatically.
+The revision check and replacement share a short, nonblocking cross-process lock.
+It uses standard-library `msvcrt` byte locking on Windows and `fcntl` on Unix;
+the native backend is imported only during saves. No additional dependency is needed.
+A simultaneous save reports a conflict immediately. The small `preferences.json.lock`
+sidecar stays in place for coordination; its lock is released when the save ends.
+
+Python callers editing an existing file must use the revision from
+`load_preferences_with_revision(path)` and pass it as
+`save_preferences(path, settings, expected_revision=revision)`.
+Omitting the revision permits creation only, and cannot overwrite an existing file.
+
+Ordinary edits and saved theme edits work offline without Ollama. Adding a new
+theme uses an explicit TMDB keyword search and requires selecting a returned
+match; it needs TMDB credentials/connectivity. The selected keyword's ID and name
+are retained locally for future offline editing. Genre IDs come from the checked-in
+catalog. An affinity of 1 is a soft dislike, never an exclusion filter.
+
+These are manual settings, separate from the teammate's sample `user_prefs.json`
+and future conversation-based memory. Movie requests do not rewrite them. The
+[preferences module](user_profile/preferences.py) defines the saved schema;
+scoring remains a later step. Design handoff and review notes are kept locally.
 
 The separate smoke-test runner below retains its original first-page behavior.
 
