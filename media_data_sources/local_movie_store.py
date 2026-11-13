@@ -13,7 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from media_data_sources.media_filtering_rules import filter_movies
-from models import Keyword, Movie, MovieFilters, MovieKeywords, MoviePage
+from models import Keyword, Movie, MovieFilters, MovieKeywords, MoviePage, validate_movie_popularity
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "local" / "media.sqlite3"
@@ -40,7 +40,7 @@ def _connect(db_path: str | Path):
 
 
 def _migrate(connection: sqlite3.Connection) -> None:
-    """Create missing tables and extend pre-keyword caches in one transaction."""
+    """Create missing tables and extend older caches in one transaction."""
     connection.execute("""
             CREATE TABLE IF NOT EXISTS movies (
                 tmdb_id INTEGER PRIMARY KEY,
@@ -71,6 +71,8 @@ def _migrate(connection: sqlite3.Connection) -> None:
     # Each ALTER runs only if its column is missing, preserving existing databases.
     # These checks still run on every connection; upgraded databases are not altered again.
     columns = {row[1] for row in connection.execute("PRAGMA table_info(movies)")}
+    if "popularity" not in columns:
+        connection.execute("ALTER TABLE movies ADD COLUMN popularity REAL")
     if "keywords_known" not in columns:
         connection.execute("ALTER TABLE movies ADD COLUMN keywords_known INTEGER NOT NULL DEFAULT 0 CHECK (keywords_known IN (0, 1))")
     if "keywords_fetched_at" not in columns:
@@ -106,17 +108,22 @@ def upsert_movies(db_path: str | Path, movies: Iterable[Movie]) -> None:
     """
     with _connect(db_path) as connection:
         for movie in movies:
+            # Records are mutable; validate again at the persistence boundary.
+            validate_movie_popularity(movie.popularity)
             values = asdict(movie)
+            # REAL scores can exceed SQLite's signed-integer range even when a
+            # caller supplied a finite Python integer; bind them as floats.
+            values["popularity"] = float(movie.popularity) if movie.popularity is not None else None
             values["genres_known"] = int(movie.genre_ids is not None)
             connection.execute("""
                 INSERT INTO movies (
                     tmdb_id, title, release_date, genres_known, original_language,
                     overview, adult, runtime_minutes, vote_average, vote_count,
-                    source, fetched_at
+                    source, fetched_at, popularity
                 ) VALUES (
                     :tmdb_id, :title, :release_date, :genres_known, :original_language,
                     :overview, :adult, :runtime_minutes, :vote_average, :vote_count,
-                    :source, :fetched_at
+                    :source, :fetched_at, :popularity
                 ) ON CONFLICT (tmdb_id) DO UPDATE SET
                     title = excluded.title,
                     release_date = COALESCE(excluded.release_date, movies.release_date),
@@ -128,7 +135,8 @@ def upsert_movies(db_path: str | Path, movies: Iterable[Movie]) -> None:
                     vote_average = COALESCE(excluded.vote_average, movies.vote_average),
                     vote_count = COALESCE(excluded.vote_count, movies.vote_count),
                     source = COALESCE(excluded.source, movies.source),
-                    fetched_at = COALESCE(excluded.fetched_at, movies.fetched_at)
+                    fetched_at = COALESCE(excluded.fetched_at, movies.fetched_at),
+                    popularity = COALESCE(excluded.popularity, movies.popularity)
             """, values)
             if movie.genre_ids is not None:
                 connection.execute("DELETE FROM movie_genres WHERE tmdb_id = ?", (movie.tmdb_id,))
@@ -223,6 +231,19 @@ def query_local_movies(
     SQL narrows candidates first. Shared checks run before eligible pagination,
     so malformed or incomplete metadata cannot leave gaps between result pages.
     """
+    return _query_movies(db_path, filters, title, page, allow_missing=False)
+
+
+def query_local_candidates(db_path: str | Path, filters: MovieFilters, page: int = 1) -> MoviePage:
+    """Include unknown required metadata for enrichment, rejecting known mismatches.
+
+    These are candidates, not verified results. Always apply filter_movies after
+    enrichment. Capture pages before refreshing metadata to keep offsets stable.
+    """
+    return _query_movies(db_path, filters, None, page, allow_missing=True)
+
+
+def _query_movies(db_path, filters, title, page, *, allow_missing):
     if type(page) is not int or page < 1:
         raise ValueError("page must be a positive integer")
     conditions, params = [], []
@@ -232,7 +253,7 @@ def query_local_movies(
         conditions.append("instr(lower(m.title), lower(?)) > 0")
         params.append(title.strip())
     if not filters.include_adult:
-        conditions.append("m.adult = 0")
+        conditions.append("(m.adult = 0 OR m.adult IS NULL)" if allow_missing else "m.adult = 0")
     for field, column, operator in (
         ("release_date_from", "release_date", ">="),
         ("release_date_to", "release_date", "<="),
@@ -243,49 +264,60 @@ def query_local_movies(
     ):
         value = getattr(filters, field)
         if value is not None:
-            conditions.append(f"m.{column} {operator} ?")
+            condition = f"m.{column} {operator} ?"
+            conditions.append(f"({condition} OR m.{column} IS NULL)" if allow_missing else condition)
             params.append(value)
     if filters.max_runtime_minutes is not None:
-        conditions.append("m.runtime_minutes > 0")
+        conditions.append("(m.runtime_minutes > 0 OR m.runtime_minutes IS NULL)" if allow_missing else "m.runtime_minutes > 0")
+    genre_conditions = []
     if filters.include_genre_ids or filters.exclude_genre_ids:
-        conditions.append("m.genres_known = 1")
+        genre_conditions.append("m.genres_known = 1")
     if filters.include_genre_ids:
         ids = sorted(set(filters.include_genre_ids))
         placeholders = ",".join("?" for _ in ids)
         selection = f"SELECT 1 FROM movie_genres g WHERE g.tmdb_id = m.tmdb_id AND g.genre_id IN ({placeholders})"
         if filters.genre_match == "any":
-            conditions.append(f"EXISTS ({selection})")
+            genre_conditions.append(f"EXISTS ({selection})")
         else:
-            conditions.append(f"(SELECT COUNT(*) FROM ({selection})) = ?")
+            genre_conditions.append(f"(SELECT COUNT(*) FROM ({selection})) = ?")
         params.extend(ids)
         if filters.genre_match == "all":
             params.append(len(ids))
     if filters.exclude_genre_ids:
         placeholders = ",".join("?" for _ in filters.exclude_genre_ids)
-        conditions.append(
+        genre_conditions.append(
             f"NOT EXISTS (SELECT 1 FROM movie_genres g WHERE g.tmdb_id = m.tmdb_id AND g.genre_id IN ({placeholders}))"
         )
         params.extend(filters.exclude_genre_ids)
 
+    if genre_conditions:
+        condition = " AND ".join(genre_conditions)
+        conditions.append(f"(m.genres_known = 0 OR ({condition}))" if allow_missing else condition)
+
+    keyword_conditions = []
     if filters.include_keyword_ids or filters.exclude_keyword_ids:
-        conditions.append("m.keywords_known = 1")
+        keyword_conditions.append("m.keywords_known = 1")
     if filters.include_keyword_ids:
         ids = sorted(set(filters.include_keyword_ids))
         placeholders = ",".join("?" for _ in ids)
         selection = f"SELECT 1 FROM movie_keywords k WHERE k.tmdb_id = m.tmdb_id AND k.keyword_id IN ({placeholders})"
         if filters.keyword_match == "any":
-            conditions.append(f"EXISTS ({selection})")
+            keyword_conditions.append(f"EXISTS ({selection})")
         else:
-            conditions.append(f"(SELECT COUNT(*) FROM ({selection})) = ?")
+            keyword_conditions.append(f"(SELECT COUNT(*) FROM ({selection})) = ?")
         params.extend(ids)
         if filters.keyword_match == "all":
             params.append(len(ids))
     if filters.exclude_keyword_ids:
         placeholders = ",".join("?" for _ in filters.exclude_keyword_ids)
-        conditions.append(
+        keyword_conditions.append(
             f"NOT EXISTS (SELECT 1 FROM movie_keywords k WHERE k.tmdb_id = m.tmdb_id AND k.keyword_id IN ({placeholders}))"
         )
         params.extend(filters.exclude_keyword_ids)
+
+    if keyword_conditions:
+        condition = " AND ".join(keyword_conditions)
+        conditions.append(f"(m.keywords_known = 0 OR ({condition}))" if allow_missing else condition)
 
     where = " AND ".join(conditions) if conditions else "1 = 1"
     offset, eligible_count, movies = (page - 1) * PAGE_SIZE, 0, []
@@ -293,7 +325,7 @@ def query_local_movies(
         rows = connection.execute(f"SELECT m.* FROM movies m WHERE {where} ORDER BY m.tmdb_id", params)
         for row in rows:
             movie = _read_movie(connection, row)
-            if not filter_movies([movie], filters).eligible_movies:
+            if not allow_missing and not filter_movies([movie], filters).eligible_movies:
                 continue
             eligible_count += 1
             if eligible_count <= offset:
@@ -306,6 +338,7 @@ def query_local_movies(
         has_more=len(movies) > PAGE_SIZE, applied_filters=deepcopy(filters),
         warnings=[
             "Local results cover only cached movies, not the full TMDB catalog.",
-            "Movies missing required metadata are omitted and may need enrichment.",
+            ("Candidates with unknown metadata require enrichment and final hard checks."
+             if allow_missing else "Movies missing required metadata are omitted and may need enrichment."),
         ],
     )

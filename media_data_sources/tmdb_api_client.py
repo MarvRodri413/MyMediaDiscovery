@@ -46,17 +46,22 @@ def _normalize_movie(data: dict) -> Movie:
     if genre_ids is None and data.get("genres") is not None:
         genre_ids = [genre["id"] for genre in data["genres"]]
     runtime = data.get("runtime")
-    return Movie(
-        tmdb_id=data["id"], title=data["title"],
-        release_date=data.get("release_date") or None,
-        genre_ids=genre_ids,
-        original_language=data.get("original_language") or None,
-        overview=data.get("overview") or None,
-        adult=data.get("adult"),
-        runtime_minutes=runtime if runtime is not None and runtime > 0 else None,
-        vote_average=data.get("vote_average"), vote_count=data.get("vote_count"),
-        source="tmdb", fetched_at=datetime.now(timezone.utc).isoformat(),
-    )
+    try:
+        return Movie(
+            tmdb_id=data["id"], title=data["title"],
+            release_date=data.get("release_date") or None,
+            genre_ids=genre_ids,
+            original_language=data.get("original_language") or None,
+            overview=data.get("overview") or None,
+            adult=data.get("adult"),
+            runtime_minutes=runtime if runtime is not None and runtime > 0 else None,
+            vote_average=data.get("vote_average"), vote_count=data.get("vote_count"),
+            popularity=data.get("popularity"),
+            source="tmdb", fetched_at=datetime.now(timezone.utc).isoformat(),
+        )
+    except ValueError:
+        # Shared record validation must become a service failure for upstream data.
+        raise TMDBError("TMDB returned invalid movie metadata") from None
 
 
 class TMDBClient:

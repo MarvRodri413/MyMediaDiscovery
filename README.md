@@ -25,8 +25,23 @@ results with a warning; if no verified results remain, it reports an actionable
 error and exits nonzero. Successful empty searches still exit zero. Runtime
 details are reused when already cached.
 The application displays five results in local database order. Explicit settings
-can now be saved separately; scoring is not implemented and those settings do not
-change retrieval, hard filters, or result ordering yet.
+are saved separately. Candidate enrichment and explainable scoring are available
+as backend APIs; the main CLI does not apply them until final selection is connected
+in step 13. Saved settings therefore do not change this CLI's retrieval or ordering yet.
+
+### Candidate pool and scoring APIs
+
+`find_movies(filters, preferences=settings)` gathers a bounded pool when settings
+are active, paginates cached candidates, and fills needed metadata with shared
+detail/keyword request limits. `score_candidates(movies, constraints, settings)`
+enforces hard constraints first, then returns scores, component evidence, coverage,
+and rejection reasons. All-unset settings preserve eligible order without hidden
+weights. Popularity is now retained in movie records and existing caches migrate
+automatically without losing data.
+
+See [the scoring contract](docs/scoring.md) for API usage, fixed slider mappings,
+rating confidence, tag semantics, and the conservative missing-evidence policy.
+Final selection, score-driven expansion, and main-loop integration remain step 13.
 
 ### Explicit preference settings
 
@@ -71,7 +86,7 @@ catalog. An affinity of 1 is a soft dislike, never an exclusion filter.
 These are manual settings, separate from the teammate's sample `user_prefs.json`
 and future conversation-based memory. Movie requests do not rewrite them. The
 [preferences module](user_profile/preferences.py) defines the saved schema;
-scoring remains a later step. Design handoff and review notes are kept locally.
+the scorer is available separately. Design handoff and review notes are kept locally.
 
 The separate smoke-test runner below retains its original first-page behavior.
 
@@ -231,4 +246,5 @@ python -m agent_tools.media filter --input /tmp/candidates.json --filters '{"inc
 
 List results can omit runtime. Fetch details for relevant candidates before
 applying runtime constraints; `details --cache` saves that additional metadata.
-MovieLens ingestion and preference-based ranking remain separate work.
+MovieLens ingestion remains separate work. Backend preference scoring is described
+above; final integration into recommendations remains step 13.

@@ -3,6 +3,7 @@
 import io
 import os
 import runpy
+import sqlite3
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -17,7 +18,8 @@ from agent.errors import AgentError
 from agent_tools import native_tools
 from media_data_sources.local_movie_store import get_local_movie, upsert_movies
 from media_data_sources.tmdb_api_client import TMDBError
-from models import Movie
+from models import Movie, MovieFilters
+from recommendation_ranking.rank_media_for_profile import score_candidates
 from user_profile import preferences
 
 
@@ -50,6 +52,8 @@ class KeywordRetrievalTests(unittest.TestCase):
         self.pages = {1: [1, 2, 3]}
         self.keywords = {1: [2383], 2: [2383], 3: []}
         self.keyword_failures = {}
+        self.detail_metadata = {}
+        self.detail_failures = {}
 
     def respond(self, url, *, params, timeout):
         path = url.removeprefix("https://api.themoviedb.org/3/")
@@ -75,7 +79,10 @@ class KeywordRetrievalTests(unittest.TestCase):
                         {"id": keyword_id, "name": "feminism"} for keyword_id in self.keywords[movie_id]
                     ]}
             else:
-                payload = {**self.summary(movie_id), "runtime": 100}
+                if movie_id in self.detail_failures:
+                    status, payload = self.detail_failures[movie_id], {}
+                else:
+                    payload = {**self.summary(movie_id), "runtime": 100, **self.detail_metadata.get(movie_id, {})}
         else:
             self.fail(f"Unexpected HTTP path {path}")
         response = Mock(status_code=status)
@@ -248,6 +255,194 @@ class KeywordRetrievalTests(unittest.TestCase):
                 agent_filters.get_filters_from_model("movies about feminism")
             model.return_value.chat.assert_called_once()
             api.return_value.close.assert_called_once()
+
+    def test_preference_pool_reads_beyond_first_page_without_network(self):
+        upsert_movies(self.db, [Movie(movie_id, f"Cached {movie_id}", adult=False, runtime_minutes=100,
+                                     popularity=10000 if movie_id == 45 else 0) for movie_id in range(1, 62)])
+        settings = {**preferences.default_preferences(), "popularity_preference": 10}
+        rows = agent_retrieval.find_movies({}, preferences=settings)
+        self.assertEqual([row["tmdb_id"] for row in rows], list(range(1, 61)))
+        records = [Movie(**{key: value for key, value in row.items() if key != "media_type"}) for row in rows]
+        result = score_candidates(records, MovieFilters(), settings)
+        self.assertEqual(result.scored_movies[0].movie.tmdb_id, 45)
+        self.session_factory.assert_not_called()
+
+    def test_preference_enrichment_fills_unknown_hard_metadata_before_checks(self):
+        upsert_movies(self.db, [Movie(1, "Unknown")])
+        settings = {**preferences.default_preferences(), "runtime_preference": 10}
+        rows = agent_retrieval.find_movies({"include_genre_ids": [27], "max_runtime_minutes": 120,
+                                            "include_keyword_ids": [2383]}, want=1, preferences=settings)
+        self.assertEqual([row["tmdb_id"] for row in rows], [1])
+        self.assertEqual([path for path, _ in self.calls], ["movie/1", "movie/1/keywords"])
+        self.assertEqual(rows[0]["runtime_minutes"], 100)
+
+    def test_soft_theme_tags_include_known_empty_and_are_reused(self):
+        upsert_movies(self.db, [Movie(movie_id, "Cached", adult=False) for movie_id in (1, 2)])
+        self.keywords = {1: [], 2: [2383]}
+        settings = {**preferences.default_preferences(), "theme_affinities": {"2383": {"name": "feminism", "value": 10}}}
+        for _ in range(2):
+            rows = agent_retrieval.find_movies({}, want=1, preferences=settings)
+            self.assertEqual([row["keyword_ids"] for row in rows], [[], [2383]])
+        self.assertEqual(self.keyword_calls(), ["movie/1/keywords", "movie/2/keywords"])
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.http.close.call_count, self.session_factory.call_count)
+
+    def test_pool_snapshots_pages_before_enrichment_changes_eligibility(self):
+        upsert_movies(self.db, [Movie(movie_id, "Unknown runtime", adult=False) for movie_id in range(1, 41)])
+        self.detail_metadata = {movie_id: {"runtime": 200} for movie_id in range(1, 21)}
+        settings = {**preferences.default_preferences(), "runtime_preference": 10}
+        with redirect_stdout(io.StringIO()):
+            rows = agent_retrieval.find_movies({"max_runtime_minutes": 120}, want=1, preferences=settings)
+        self.assertEqual([row["tmdb_id"] for row in rows], list(range(21, 31)))
+        self.assertTrue(all(row["runtime_minutes"] <= 120 for row in rows))
+        self.assertEqual(len(self.calls), 30)
+
+    def test_detail_and_keyword_budgets_are_shared_across_fetch_and_final_pass(self):
+        upsert_movies(self.db, [Movie(movie_id, "Incomplete", adult=False) for movie_id in range(1, 6)])
+        self.pages = {1: []}
+        settings = {**preferences.default_preferences(), "popularity_preference": 10,
+                    "theme_affinities": {"2383": {"name": "feminism", "value": 10}}}
+        with patch.object(agent_retrieval, "MAX_DETAIL_REQUESTS", 2), \
+                patch.object(agent_retrieval, "MAX_KEYWORD_REQUESTS", 1), redirect_stdout(io.StringIO()) as output:
+            rows = agent_retrieval.find_movies({}, preferences=settings)
+        self.assertEqual(len(rows), 5)
+        self.assertEqual([path for path, _ in self.calls if path.startswith("movie/") and not path.endswith("keywords")],
+                         ["movie/1", "movie/2"])
+        self.assertEqual(self.keyword_calls(), ["movie/1/keywords"])
+        self.assertIn("request budget", output.getvalue())
+        self.assertIsNone(get_local_movie(self.db, 2).keyword_ids)
+
+    def test_active_preference_service_failure_returns_only_verified_partial_results(self):
+        upsert_movies(self.db, [Movie(1, "Verified", adult=False, runtime_minutes=100),
+                                Movie(2, "Unknown", adult=False)])
+        self.detail_failures[2] = 503
+        settings = {**preferences.default_preferences(), "runtime_preference": 10}
+        with redirect_stdout(io.StringIO()) as output:
+            rows = agent_retrieval.find_movies({"max_runtime_minutes": 120}, preferences=settings)
+        self.assertEqual([row["tmdb_id"] for row in rows], [1])
+        self.assertIn("Warning:", output.getvalue())
+        self.assertEqual(self.http.close.call_count, self.session_factory.call_count)
+
+    def test_active_preference_failure_without_verified_results_raises(self):
+        upsert_movies(self.db, [Movie(2, "Unknown", adult=False)])
+        self.detail_failures[2] = 503
+        settings = {**preferences.default_preferences(), "runtime_preference": 10}
+        with self.assertRaisesRegex(AgentError, "no verified movie results"):
+            agent_retrieval.find_movies({"max_runtime_minutes": 120}, preferences=settings)
+        self.assertEqual(self.http.close.call_count, self.session_factory.call_count)
+
+    def test_successful_empty_active_preference_search_is_not_a_failure(self):
+        self.pages = {1: []}
+        settings = {**preferences.default_preferences(), "release_freshness": 10}
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(agent_retrieval.find_movies({}, preferences=settings), [])
+        self.assertNotIn("Warning", output.getvalue())
+
+    def test_unset_preference_argument_retains_legacy_first_page_behavior(self):
+        upsert_movies(self.db, [Movie(movie_id, "Cached", adult=False) for movie_id in range(1, 41)])
+        with redirect_stdout(io.StringIO()):
+            result = agent_retrieval.find_movies({}, preferences=preferences.default_preferences())
+        self.assertEqual([row["tmdb_id"] for row in result], list(range(1, 21)))
+        self.session_factory.assert_not_called()
+
+    def test_empty_cache_preference_pool_enriches_popularity_then_reuses_it(self):
+        self.detail_metadata = {1: {"popularity": 0}, 2: {"popularity": 100}, 3: {"popularity": 1000}}
+        settings = {**preferences.default_preferences(), "popularity_preference": 10, "runtime_preference": 1}
+        rows = agent_retrieval.find_movies({}, want=1, preferences=settings)
+        self.assertEqual([row["popularity"] for row in rows], [0, 100, 1000])
+        self.assertEqual([path for path, _ in self.calls], ["discover/movie", "movie/1", "movie/2", "movie/3"])
+        again = agent_retrieval.find_movies({}, want=1, preferences=settings)
+        self.assertEqual(rows, again)
+        self.assertEqual(len(self.calls), 4)
+        records = [Movie(**{key: value for key, value in row.items() if key != "media_type"}) for row in rows]
+        ranked = score_candidates(records, MovieFilters(), settings)
+        self.assertEqual(ranked.scored_movies[0].movie.tmdb_id, 3)
+
+    def test_preference_pool_uses_verified_snapshot_if_failure_fallback_cache_read_fails(self):
+        upsert_movies(self.db, [Movie(1, "Verified", adult=False, runtime_minutes=100)])
+        snapshot = agent_retrieval._candidate_snapshot({})
+        settings = {**preferences.default_preferences(), "runtime_preference": 1}
+        with patch.object(agent_retrieval, "_candidate_snapshot", side_effect=[snapshot, sqlite3.OperationalError("locked")]), \
+                patch.object(agent_retrieval, "fetch_more", side_effect=TMDBError("unavailable")), \
+                redirect_stdout(io.StringIO()) as output:
+            rows = agent_retrieval.find_movies({}, preferences=settings)
+        self.assertEqual([row["tmdb_id"] for row in rows], [1])
+        self.assertIn("Warning", output.getvalue())
+
+    def test_preference_pool_storage_failure_without_verified_results_is_actionable(self):
+        settings = {**preferences.default_preferences(), "runtime_preference": 1}
+        with patch.object(agent_retrieval, "query_local_candidates", side_effect=sqlite3.OperationalError("locked")):
+            with self.assertRaisesRegex(AgentError, "no verified movie results.*retry"):
+                agent_retrieval.find_movies({}, preferences=settings)
+
+    def test_failure_fallback_does_not_hide_verified_matches_behind_new_unknown_rows(self):
+        upsert_movies(self.db, [Movie(1000, "Verified", adult=False, release_date="2020-01-01")])
+        settings = {**preferences.default_preferences(), "release_freshness": 10}
+
+        def insert_unknowns_then_fail(*args, **kwargs):
+            upsert_movies(self.db, [Movie(movie_id, "Unknown") for movie_id in range(1, 61)])
+            raise TMDBError("unavailable")
+
+        with patch.object(agent_retrieval, "fetch_more", side_effect=insert_unknowns_then_fail), \
+                redirect_stdout(io.StringIO()) as output:
+            rows = agent_retrieval.find_movies({}, preferences=settings)
+        self.assertEqual([row["tmdb_id"] for row in rows], [1000])
+        self.assertIn("Warning", output.getvalue())
+        self.session_factory.assert_not_called()
+
+    def test_successful_expansion_keeps_verified_match_outside_candidate_window(self):
+        upsert_movies(self.db, [Movie(1000, "Verified", adult=False, runtime_minutes=100)])
+        self.pages = {page: list(range(20 * (page - 1) + 1, 20 * page + 1)) for page in range(1, 4)}
+        self.detail_metadata = {movie_id: {"runtime": None} for movie_id in range(1, 61)}
+        settings = {**preferences.default_preferences(), "runtime_preference": 1}
+        with redirect_stdout(io.StringIO()) as output:
+            rows = agent_retrieval.find_movies({"max_runtime_minutes": 120}, preferences=settings)
+        self.assertEqual([row["tmdb_id"] for row in rows], [1000])
+        self.assertIn("Warning", output.getvalue())
+        self.assertIn("request budget", output.getvalue())
+        self.assertEqual([params["page"] for path, params in self.calls if path == "discover/movie"], [1, 2, 3])
+        detail_paths = [path for path, _ in self.calls if path.startswith("movie/") and not path.endswith("/keywords")]
+        self.assertEqual(len(detail_paths), agent_retrieval.MAX_DETAIL_REQUESTS)
+        self.assertEqual(len(set(detail_paths)), len(detail_paths))
+        self.assertEqual(self.keyword_calls(), [])
+        self.assertTrue(all(get_local_movie(self.db, movie_id).runtime_minutes is None for movie_id in range(1, 61)))
+        self.assertLessEqual(len(rows), agent_retrieval.MAX_POOL_SIZE)
+        self.assertEqual(self.http.close.call_count, self.session_factory.call_count)
+
+    def test_retained_match_is_rechecked_if_expansion_changes_its_metadata(self):
+        upsert_movies(self.db, [Movie(1000, "Verified", adult=False, runtime_minutes=100)])
+        self.pages = {page: list(range(20 * (page - 1) + 1, 20 * page + 1)) for page in range(1, 4)}
+        self.detail_metadata = {movie_id: {"runtime": None} for movie_id in range(1, 61)}
+        fetch = agent_retrieval.fetch_more
+
+        def fetch_then_change_runtime(filters, page, *args, **kwargs):
+            more = fetch(filters, page, *args, **kwargs)
+            if page == 3:
+                upsert_movies(self.db, [Movie(1000, "Now too long", adult=False, runtime_minutes=200)])
+            return more
+
+        settings = {**preferences.default_preferences(), "runtime_preference": 1}
+        with patch.object(agent_retrieval, "fetch_more", side_effect=fetch_then_change_runtime), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(agent_retrieval.find_movies({"max_runtime_minutes": 120}, preferences=settings), [])
+        self.assertEqual(get_local_movie(self.db, 1000).runtime_minutes, 200)
+
+    def test_retained_pool_is_deduplicated_and_capped_when_new_movies_are_eligible(self):
+        old_ids = set(range(1000, 1059))
+        upsert_movies(self.db, [Movie(movie_id, "Verified", adult=False, runtime_minutes=100) for movie_id in sorted(old_ids)])
+        self.pages = {page: list(range(20 * (page - 1) + 1, 20 * page + 1)) for page in range(1, 4)}
+        summary = self.summary
+        settings = {**preferences.default_preferences(), "runtime_preference": 1}
+        with patch.object(self, "summary", side_effect=lambda movie_id: {**summary(movie_id), "runtime": 100}), \
+                redirect_stdout(io.StringIO()) as output:
+            rows = agent_retrieval.find_movies({"max_runtime_minutes": 120}, want=80, preferences=settings)
+        ids = [row["tmdb_id"] for row in rows]
+        self.assertEqual(len(ids), agent_retrieval.MAX_POOL_SIZE)
+        self.assertEqual(len(set(ids)), len(ids))
+        self.assertTrue(old_ids <= set(ids))
+        self.assertTrue(all(row["runtime_minutes"] <= 120 for row in rows))
+        self.assertIn("Warning", output.getvalue())
+        self.assertEqual([path for path, _ in self.calls], ["discover/movie"] * 3)
 
 
 if __name__ == "__main__":

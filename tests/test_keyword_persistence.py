@@ -65,6 +65,7 @@ class KeywordPersistenceTests(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as connection:
             columns = {row[1] for row in connection.execute("PRAGMA table_info(movies)")}
             self.assertNotIn("keywords_known", columns)
+            self.assertNotIn("popularity", columns)
             self.assertEqual(connection.execute("SELECT title FROM movies").fetchone()[0], "Example")
             self.assertIsNone(connection.execute("SELECT name FROM sqlite_master WHERE name = 'keywords'").fetchone())
         store.initialize_database(self.path)

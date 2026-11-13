@@ -40,6 +40,24 @@ def default_preferences() -> dict:
             "genre_affinities": {}, "theme_affinities": {}}
 
 
+def required_movie_fields(settings: dict) -> set[str]:
+    """Metadata needed by validated active settings; an empty set means all unset."""
+    fields = set()
+    for preference, metadata in (
+        ("release_freshness", {"release_date"}),
+        ("runtime_preference", {"runtime_minutes"}),
+        ("rating_importance", {"vote_average", "vote_count"}),
+        ("popularity_preference", {"popularity"}),
+    ):
+        if settings[preference] is not None:
+            fields.update(metadata)
+    if any(value is not None for value in settings["genre_affinities"].values()):
+        fields.add("genre_ids")
+    if any(entry["value"] is not None for entry in settings["theme_affinities"].values()):
+        fields.add("keyword_ids")
+    return fields
+
+
 def _validate_value(value) -> None:
     if value is not None and (type(value) is not int or not 1 <= value <= 10):
         raise PreferencesError("Preference values must be null or integers from 1 to 10")

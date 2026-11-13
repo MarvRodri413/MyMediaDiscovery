@@ -15,6 +15,7 @@ from media_data_sources.local_movie_store import (
     DEFAULT_DB_PATH,
     get_local_movie as _get_local_movie,
     query_local_movies as _query_local_movies,
+    query_local_candidates as _query_local_candidates,
     replace_movie_keywords,
     upsert_movies,
 )
@@ -91,6 +92,14 @@ def query_local_movies(title: str | None = None, page: int = 1, **filters) -> di
     """Query cached movies; SQL/shared filtering returns 20 eligible records per page."""
     criteria = MovieFilters(**filters)
     return asdict(_query_local_movies(DEFAULT_DB_PATH, criteria, title=title, page=page))
+
+
+def query_local_candidates(page: int = 1, **filters) -> dict:
+    """Internal orchestration helper: incomplete rows need final eligibility checks.
+
+    Deliberately absent from model tools; candidate enrichment is application policy.
+    """
+    return asdict(_query_local_candidates(DEFAULT_DB_PATH, MovieFilters(**filters), page=page))
 
 
 def filter_movies(movies: list[dict], exclude_ids: list[int] | None = None, **filters) -> dict:
@@ -171,6 +180,7 @@ MOVIE_SCHEMA = {
         "runtime_minutes": {"type": ["integer", "null"]},
         "vote_average": {"type": ["number", "null"]},
         "vote_count": {"type": ["integer", "null"]},
+        "popularity": {"type": ["number", "null"], "minimum": 0},
         **{name: {"type": ["string", "null"]} for name in (
             "release_date", "original_language", "overview", "source", "fetched_at",
         )},

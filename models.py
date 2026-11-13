@@ -8,6 +8,7 @@ MovieFilters validates external criteria at construction, before any retrieval.
 
 from dataclasses import dataclass, field
 from datetime import date
+from math import isfinite
 from typing import Literal
 
 from media_data_sources.movie_genres import validate_genre_ids
@@ -20,6 +21,18 @@ def validate_movie_keyword_ids(keyword_ids: list[int] | None) -> None:
         or any(type(keyword_id) is not int or keyword_id <= 0 for keyword_id in keyword_ids)
     ):
         raise ValueError("keyword_ids must be None or a list of positive integers")
+
+
+def validate_movie_popularity(popularity: float | None) -> None:
+    """TMDB popularity is an optional finite nonnegative score, not a rating."""
+    if popularity is None:
+        return
+    try:
+        valid = type(popularity) in (int, float) and popularity >= 0 and isfinite(popularity)
+    except OverflowError:
+        valid = False
+    if not valid:
+        raise ValueError("popularity must be None or a finite nonnegative number")
 
 
 @dataclass
@@ -71,9 +84,11 @@ class Movie:
     source: str | None = None
     fetched_at: str | None = None
     keyword_ids: list[int] | None = None
+    popularity: float | None = None
 
     def __post_init__(self) -> None:
         validate_movie_keyword_ids(self.keyword_ids)
+        validate_movie_popularity(self.popularity)
 
 
 @dataclass
