@@ -1,8 +1,9 @@
 # Candidate enrichment and scoring contract
 
-Steps 11 and 12 provide a bounded pool and a callable scorer. The main CLI still
-uses the existing five displayed / ten sought path; final integration, selection,
-and expansion policy are step 13. No conversation memory or settings writes occur.
+The main CLI now uses the bounded pool, scorer, final selection, and expansion
+policy when saved settings are active. It displays up to five movies while seeking
+ten eligible candidates. All-unset settings retain the original retrieval and
+ordering. No conversation memory or automatic settings writes occur.
 
 These initial scales are explicit prototype choices, not learned/calibrated user
 weights or claims about recommendation quality. They remain fixed across pools.
@@ -38,7 +39,7 @@ the pool does not promise coverage of the whole local or TMDB catalog.
 The pool cap also warns when it prevents reaching the requested candidate count.
 
 Omitting settings, or supplying all-unset settings, preserves the original
-retrieval path and order. The existing CLI still uses that path until step 13.
+retrieval path and order. The CLI uses the same all-unset fallback.
 Popularity now round-trips through TMDB, Movie, SQLite, native tools, and CLI JSON.
 Legacy caches migrate under the existing write reservation; unknown refresh values
 retain known popularity, and a known zero replaces the previous value. Malformed
@@ -47,7 +48,7 @@ upstream popularity is a safe TMDBError; invalid local metadata is rejected.
 ```python
 from agent.agent_retrieval import find_movies
 from models import Movie, MovieFilters
-from recommendation_ranking.rank_media_for_profile import score_candidates
+from recommendation_ranking.rank_media_for_profile import score_candidates, select_recommendations
 from user_profile.preferences import load_preferences
 
 settings = load_preferences()
@@ -55,10 +56,43 @@ hard_filters = {"max_runtime_minutes": 120}
 rows = find_movies(hard_filters, preferences=settings)
 movies = [Movie(**{k: v for k, v in row.items() if k != "media_type"}) for row in rows]
 result = score_candidates(movies, MovieFilters(**hard_filters), settings)
+selected = select_recommendations(result)  # Up to five ScoredMovie records.
 ```
 
-The caller receives explainable ranked candidates, not a final recommendation
-slate. Settings are never automatically updated by either operation.
+The score result retains the full ranked pool and rejections; selection returns
+its leading scored records without padding. Settings are never automatically updated.
+
+## Selection and search expansion
+
+`select_recommendations(result, count=5)` preserves scored order and explanations.
+It accepts a positive integer count and returns fewer records when fewer qualify.
+It adds no score cutoff, diversity reranking, or relaxation of hard constraints.
+
+`should_expand_search(result, want, pages_remaining=..., has_more=..., pool_limit=...)`
+checks current retrieval state. It expands when fewer than the target ten eligible
+candidates exist, or when any of the leading five lacks active scoring evidence.
+It stops when the source is exhausted, the page budget is spent, or the 60-movie
+pool is full. Complete low scores alone do not trigger more requests; no new
+quality threshold changes the established scoring policy.
+
+The decision runs inside the existing retrieval loop, so detail and keyword
+attempt sets, cached snapshots, and retained verified matches survive expansion.
+Another discovery page may supply complete summary data even after a metadata
+lookup budget is exhausted; it never resets those budgets or exceeds three pages.
+The final fetched page is enriched and checked before selection.
+
+`agent_loop.run()` loads one request context. With active settings it calls
+preference-aware retrieval once, scores the returned records with shared hard
+checks, selects up to five, and returns the normal movie-dictionary shape. The
+scored API retains explanations; the CLI prints movies in the resulting order
+and warns if selected records lack preference evidence. No score/component keys
+are added to movie records that callers may feed back to native/CLI data tools.
+
+Verified partial results retain success with a warning; a service/storage failure
+leaving no verified results exits nonzero. Successful empty searches exit zero.
+Ordinary requests never edit saved settings. The -p menu still saves/cancels and
+exits without starting recommendations. Inferred memory and current-request
+conversational-to-slider mapping remain deferred.
 
 ## Scoring
 

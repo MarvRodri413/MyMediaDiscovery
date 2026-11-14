@@ -4,6 +4,7 @@ import io
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ from agent.request_context import build_request_context
 from agent_tools import native_tools
 from ollama import ChatResponse
 from user_profile import preferences
+from models import Movie
 
 
 class RequestContextTests(unittest.TestCase):
@@ -87,17 +89,18 @@ class RequestContextTests(unittest.TestCase):
         retrieve.assert_not_called()
         self.assertEqual(self.path.read_bytes(), malformed)
 
-    def test_run_retrieves_only_hard_filters_without_reordering_or_saving(self):
+    def test_run_keeps_hard_filters_separate_and_does_not_save_preferences(self):
         saved = {**preferences.default_preferences(), "genre_affinities": {"27": 1}}
         preferences.save_preferences(self.path, saved)
         before = self.path.read_bytes()
         hard = {"include_genre_ids": [27], "max_runtime_minutes": 120}
-        candidates = [{"tmdb_id": movie_id} for movie_id in (6, 3, 2, 8, 4, 9)]
+        candidates = [asdict(Movie(movie_id, "Example", adult=False, genre_ids=[27], runtime_minutes=100))
+                      for movie_id in (6, 3, 2, 8, 4, 9)]
         with patch.object(agent_filters, "get_filters_from_model", return_value=hard), \
                 patch("agent.agent_retrieval.find_movies", return_value=candidates) as retrieve, \
                 redirect_stdout(io.StringIO()):
             self.assertEqual(agent_loop.run("horror under two hours"), candidates[:5])
-        retrieve.assert_called_once_with(hard)
+        retrieve.assert_called_once_with(hard, preferences=saved)
         self.assertEqual(self.path.read_bytes(), before)
 
 

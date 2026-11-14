@@ -24,10 +24,12 @@ pages per pass. A retrieval/enrichment failure returns verified nonempty partial
 results with a warning; if no verified results remain, it reports an actionable
 error and exits nonzero. Successful empty searches still exit zero. Runtime
 details are reused when already cached.
-The application displays five results in local database order. Explicit settings
-are saved separately. Candidate enrichment and explainable scoring are available
-as backend APIs; the main CLI does not apply them until final selection is connected
-in step 13. Saved settings therefore do not change this CLI's retrieval or ordering yet.
+The application displays up to five results while seeking ten eligible candidates.
+With active saved settings it enriches, scores, and selects movies using those
+preferences; current hard constraints always determine eligibility. With everything
+unset it retains the existing retrieval path and local database order. Settings are
+never rewritten by a movie request. Missing preference evidence is reported with
+a warning when it affects the selected recommendations.
 
 ### Candidate pool and scoring APIs
 
@@ -41,7 +43,13 @@ automatically without losing data.
 
 See [the scoring contract](docs/scoring.md) for API usage, fixed slider mappings,
 rating confidence, tag semantics, and the conservative missing-evidence policy.
-Final selection, score-driven expansion, and main-loop integration remain step 13.
+`select_recommendations(result, count=5)` returns scored records with their explanations.
+The main loop returns ordinary movie dictionaries, preserving compatibility with
+the data tools. Expansion seeks ten eligible candidates or complete scoring evidence
+for the leading five, stopping at source exhaustion, three discovery pages, or the
+60-movie pool cap. Detail and keyword requests retain their separate 30-attempt
+budgets across the entire request. Low scores alone do not impose an extra search
+threshold or exclusion rule.
 
 ### Explicit preference settings
 
@@ -86,7 +94,8 @@ catalog. An affinity of 1 is a soft dislike, never an exclusion filter.
 These are manual settings, separate from the teammate's sample `user_prefs.json`
 and future conversation-based memory. Movie requests do not rewrite them. The
 [preferences module](user_profile/preferences.py) defines the saved schema;
-the scorer is available separately. Design handoff and review notes are kept locally.
+the scorer is also available separately. Saved values affect the next movie request.
+Design handoff and review notes are kept locally.
 
 The separate smoke-test runner below retains its original first-page behavior.
 
@@ -247,4 +256,4 @@ python -m agent_tools.media filter --input /tmp/candidates.json --filters '{"inc
 List results can omit runtime. Fetch details for relevant candidates before
 applying runtime constraints; `details --cache` saves that additional metadata.
 MovieLens ingestion remains separate work. Backend preference scoring is described
-above; final integration into recommendations remains step 13.
+above and is integrated into the main movie-request entry point.

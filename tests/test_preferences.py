@@ -158,7 +158,7 @@ class PreferenceMenuTests(unittest.TestCase):
         self.assertEqual(settings["genre_affinities"], {"28": 1})
         self.assertEqual(settings["theme_affinities"], {})
         self.assertIn("No preference", output)
-        self.assertIn("not yet used to reorder", output)
+        self.assertIn("used to rank eligible movies", output)
         model.assert_not_called()
         search.assert_not_called()
 

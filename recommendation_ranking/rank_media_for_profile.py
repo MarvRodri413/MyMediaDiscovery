@@ -1,7 +1,8 @@
 """Deterministic preference scoring after hard eligibility, with no network access.
 
 See docs/scoring.md for fixed feature scales, weights, and missing-evidence policy.
-This ranks a supplied pool; final result selection/expansion belongs to step 13.
+This ranks a supplied pool and selects its leading records. Retrieval expansion
+policy lives in agent.recommendation_policy.
 """
 
 from copy import deepcopy
@@ -20,6 +21,7 @@ LONG_RUNTIME = 180
 POPULARITY_MIDPOINT = 100
 RATING_PRIOR = 6.0
 RATING_PRIOR_VOTES = 100
+DEFAULT_RESULT_COUNT = 5
 
 
 @dataclass
@@ -36,6 +38,17 @@ class ScoringResult:
     scored_movies: list[ScoredMovie]
     rejected_movies: list[RejectedMovie]
     preferences: dict
+
+
+def select_recommendations(result: ScoringResult, count: int = DEFAULT_RESULT_COUNT) -> list[ScoredMovie]:
+    """Select up to count records in scored order, retaining their explanations.
+
+    score_candidates already enforces hard filters and deduplication. Selection
+    adds no score cutoff, variety reranking, or relaxation of constraints.
+    """
+    if type(count) is not int or count < 1:
+        raise ValueError("Recommendation count must be a positive integer")
+    return result.scored_movies[:count]
 
 
 def _number(value, minimum=0, maximum=None):

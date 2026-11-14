@@ -1,6 +1,6 @@
 """Explicit local settings, separate from request filters and inferred memory.
 
-These settings are saved for the future ranker; they do not affect retrieval yet.
+These settings guide candidate enrichment and ranking, never hard eligibility.
 JSON affinity maps use decimal ID strings. Theme entries retain a resolved name
 and a nullable value, so existing selections can be edited without a service.
 """
@@ -283,7 +283,7 @@ def _edit_theme(settings: dict) -> None:
 def run_preference_menu(path=DEFAULT_PREFERENCES_PATH) -> None:
     """Edit a private working copy; save/cancel exits without recommending movies."""
     settings, revision = load_preferences_with_revision(path)
-    print("Explicit preferences. These settings are not yet used to reorder recommendations.")
+    print("Explicit preferences are used to rank eligible movies. Current requirements still apply.")
     try:
         while True:
             for index, (field, (label, low, high)) in enumerate(SLIDERS.items(), 1):
@@ -320,7 +320,7 @@ def run_preference_menu(path=DEFAULT_PREFERENCES_PATH) -> None:
     try:
         save_preferences(path, settings, expected_revision=revision)
         saved = True
-        print("Preferences saved locally. They are not yet used to reorder recommendations.")
+        print("Preferences saved locally for your next movie request.")
     except (EOFError, KeyboardInterrupt) as error:
         # Also cover the small interval after save returns, before confirmation.
         outcome = "Preferences were saved." if saved else "Preferences may already have been saved."

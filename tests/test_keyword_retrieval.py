@@ -442,7 +442,108 @@ class KeywordRetrievalTests(unittest.TestCase):
         self.assertTrue(old_ids <= set(ids))
         self.assertTrue(all(row["runtime_minutes"] <= 120 for row in rows))
         self.assertIn("Warning", output.getvalue())
-        self.assertEqual([path for path, _ in self.calls], ["discover/movie"] * 3)
+        # Step 13 stops expansion once the retained pool is full.
+        self.assertEqual([path for path, _ in self.calls], ["discover/movie"])
+
+    def test_agent_applies_saved_runtime_ranking_without_relaxing_hard_filters(self):
+        upsert_movies(self.db, [Movie(movie_id, f"Cached {movie_id}", adult=False,
+                                     runtime_minutes=60 + 5 * movie_id) for movie_id in range(1, 11)]
+                       + [Movie(99, "Too long", adult=False, runtime_minutes=200)])
+        path = self.db.parent / "preferences.json"
+        preferences.save_preferences(path, {**preferences.default_preferences(), "runtime_preference": 10})
+        before = path.read_bytes()
+        hard = {"max_runtime_minutes": 120}
+        with patch.object(agent_filters, "get_filters_from_model", return_value=hard), redirect_stdout(io.StringIO()):
+            rows = agent_loop.run("movies under two hours")
+        self.assertEqual([row["tmdb_id"] for row in rows], [10, 9, 8, 7, 6])
+        self.assertTrue(all(row["runtime_minutes"] <= 120 for row in rows))
+        self.assertEqual(len(native_tools.execute_tool("filter_movies", {"movies": rows, **hard})["eligible_movies"]), 5)
+        self.assertEqual(path.read_bytes(), before)
+        self.session_factory.assert_not_called()
+
+    def test_agent_theme_affinity_promotes_matches_without_excluding_absent_tags(self):
+        upsert_movies(self.db, [Movie(movie_id, f"Cached {movie_id}", adult=False,
+                                     keyword_ids=[2383] if movie_id == 10 else []) for movie_id in range(1, 11)])
+        preferences.save_preferences(self.db.parent / "preferences.json", {
+            **preferences.default_preferences(), "theme_affinities": {"2383": {"name": "feminism", "value": 10}},
+        })
+        with patch.object(agent_filters, "get_filters_from_model", return_value={}) as interpret, redirect_stdout(io.StringIO()):
+            rows = agent_loop.run("recommend movies")
+        self.assertEqual([row["tmdb_id"] for row in rows], [10, 1, 2, 3, 4])
+        interpret.assert_called_once_with("recommend movies")
+        self.session_factory.assert_not_called()
+
+    def test_agent_expands_for_incomplete_selected_evidence_even_with_ten_eligible_movies(self):
+        upsert_movies(self.db, [Movie(movie_id, f"Incomplete {movie_id}", adult=False) for movie_id in range(1, 11)])
+        self.detail_metadata = {movie_id: {"runtime": None} for movie_id in range(1, 11)}
+        self.pages = {1: list(range(11, 16))}
+        preferences.save_preferences(self.db.parent / "preferences.json", {
+            **preferences.default_preferences(), "runtime_preference": 1,
+        })
+        with patch.object(agent_filters, "get_filters_from_model", return_value={}), redirect_stdout(io.StringIO()) as output:
+            rows = agent_loop.run("recommend movies")
+        self.assertEqual([row["tmdb_id"] for row in rows], [11, 12, 13, 14, 15])
+        self.assertEqual([path for path, _ in self.calls].count("discover/movie"), 1)
+        self.assertEqual(len(self.calls), 16)
+        self.assertNotIn("lack preference metadata", output.getvalue())
+        self.assertEqual(self.http.close.call_count, self.session_factory.call_count)
+
+    def test_agent_expansion_keeps_shared_budgets_and_warns_about_partial_evidence(self):
+        upsert_movies(self.db, [Movie(movie_id, "Incomplete", adult=False) for movie_id in range(1, 11)])
+        self.pages = {1: list(range(11, 31)), 2: list(range(31, 51)), 3: list(range(51, 71))}
+        self.detail_metadata = {movie_id: {"runtime": None} for movie_id in range(1, 71)}
+        preferences.save_preferences(self.db.parent / "preferences.json", {
+            **preferences.default_preferences(), "runtime_preference": 1,
+        })
+        with patch.object(agent_filters, "get_filters_from_model", return_value={}), redirect_stdout(io.StringIO()) as output:
+            rows = agent_loop.run("recommend movies")
+        self.assertEqual(len(rows), 5)
+        self.assertEqual([params["page"] for path, params in self.calls if path == "discover/movie"], [1, 2, 3])
+        details = [path for path, _ in self.calls if path.startswith("movie/")]
+        self.assertEqual(len(details), 30)
+        self.assertEqual(len(set(details)), 30)
+        self.assertIn("request budget", output.getvalue())
+        self.assertIn("lack preference metadata", output.getvalue())
+        self.assertTrue(all(row["runtime_minutes"] is None for row in rows))
+
+    def test_active_cli_returns_fewer_verified_results_with_warning_after_service_failure(self):
+        upsert_movies(self.db, [Movie(movie_id, f"Cached {movie_id}", adult=False, runtime_minutes=100)
+                                for movie_id in range(1, 4)])
+        self.pages, self.detail_failures = {1: [4]}, {4: 503}
+        preferences.save_preferences(self.db.parent / "preferences.json", {
+            **preferences.default_preferences(), "runtime_preference": 1,
+        })
+        with patch.object(agent_filters, "get_filters_from_model", return_value={"max_runtime_minutes": 120}), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(agent_loop.main(["movies under two hours"]), 0)
+        self.assertIn("Warning", output.getvalue())
+        self.assertEqual(len([line for line in output.getvalue().splitlines() if line.startswith("Cached ")]), 3)
+        self.assertNotIn("Traceback", output.getvalue())
+        self.assertEqual(self.http.close.call_count, self.session_factory.call_count)
+
+    def test_active_cli_failure_without_verified_results_exits_nonzero(self):
+        self.pages, self.detail_failures = {1: [1]}, {1: 503}
+        preferences.save_preferences(self.db.parent / "preferences.json", {
+            **preferences.default_preferences(), "runtime_preference": 1,
+        })
+        with patch.object(agent_filters, "get_filters_from_model", return_value={"max_runtime_minutes": 120}), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(agent_loop.main(["movies under two hours"]), 1)
+        self.assertIn("Error:", output.getvalue())
+        self.assertNotIn("No movies found", output.getvalue())
+        self.assertNotIn("Traceback", output.getvalue())
+        self.assertEqual(self.http.close.call_count, self.session_factory.call_count)
+
+    def test_active_cli_successful_empty_search_exits_zero(self):
+        self.pages = {1: []}
+        preferences.save_preferences(self.db.parent / "preferences.json", {
+            **preferences.default_preferences(), "runtime_preference": 1,
+        })
+        with patch.object(agent_filters, "get_filters_from_model", return_value={}), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(agent_loop.main(["recommend movies"]), 0)
+        self.assertIn("No movies found", output.getvalue())
+        self.assertNotIn("Warning", output.getvalue())
+        self.assertNotIn("Traceback", output.getvalue())
 
 
 if __name__ == "__main__":

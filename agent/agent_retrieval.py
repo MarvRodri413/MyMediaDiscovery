@@ -8,6 +8,7 @@ import sqlite3
 from httpx import HTTPError
 
 from agent.errors import AgentError
+from agent.recommendation_policy import score_retrieved_movies, should_expand_search
 from agent_tools.native_tools import (
     discover_movies,
     get_movie_details,
@@ -88,6 +89,7 @@ def _find_preference_candidates(filters, preferences, want, max_attempts):
     if type(want) is not int or want < 1 or type(max_attempts) is not int or max_attempts < 0:
         raise AgentError("want must be positive and max_attempts nonnegative integers")
     details, keywords, verified = set(), set(), []
+    page_limit, has_more = min(max_attempts, 3), True
 
     def read_verified():
         # Eligible pagination prevents new incomplete low-ID rows from hiding
@@ -117,15 +119,16 @@ def _find_preference_candidates(filters, preferences, want, max_attempts):
             print("Warning: Candidate pool limit reached; returning available verified matches.")
         return movies
 
-    for attempt in range(min(max_attempts, 3)):
+    for attempt in range(page_limit):
         try:
             candidates = enrich_candidates(_candidate_snapshot(filters), filters, preferences,
                                            attempted_detail_ids=details, attempted_keyword_ids=keywords)
             verified = merge_verified(candidates)
-            if len(verified) >= want:
+            scored = score_retrieved_movies(verified, filters, preferences)
+            if not should_expand_search(scored, want, pages_remaining=page_limit - attempt,
+                                        has_more=has_more, pool_limit=MAX_POOL_SIZE):
                 return finish(verified)
-            if not fetch_more(filters, attempt + 1, keywords, preferences=preferences, attempted_detail_ids=details):
-                break
+            has_more = fetch_more(filters, attempt + 1, keywords, preferences=preferences, attempted_detail_ids=details)
         except (HTTPError, OSError, sqlite3.Error, TMDBError, AgentError) as error:
             return finish(_verified_partial_or_error(filters, error, "Candidate retrieval", verified, local_search=read_verified))
     try:
