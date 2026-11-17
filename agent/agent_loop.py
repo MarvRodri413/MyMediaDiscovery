@@ -8,10 +8,19 @@ from dataclasses import asdict
 
 from agent.errors import AgentError
 from user_profile.preferences import required_movie_fields, run_preference_menu
+from user_profile.profile_reader import load_profile, movie_field, seen_ids
+
+
+#drop movies the user already liked, disliked, or marked not interested
+def drop_reacted(movies):
+    reacted = seen_ids(load_profile())
+    return [movie for movie in movies if movie_field(movie, "tmdb_id") not in reacted]
 
 
 #get filters from the model, then find movies with them
 def run(user_request):
+    if not user_request.strip():
+        raise ValueError("Supply a nonempty movie request")
     # Settings can be edited without importing or contacting the model.
     from agent.request_context import build_request_context
     from agent.agent_retrieval import find_movies
@@ -21,11 +30,11 @@ def run(user_request):
     filters = context.hard_filters
     print("Filters:", filters)
     if not required_movie_fields(context.saved_preferences):
-        return find_movies(filters)[:DEFAULT_RESULT_COUNT]
+        return drop_reacted(find_movies(filters))[:DEFAULT_RESULT_COUNT]
 
     from agent.recommendation_policy import score_retrieved_movies
 
-    movies = find_movies(filters, preferences=context.saved_preferences)
+    movies = drop_reacted(find_movies(filters, preferences=context.saved_preferences))
     scored = score_retrieved_movies(movies, filters, context.saved_preferences)
     selected = select_recommendations(scored)
     print("Using saved preferences to rank eligible movies.")
@@ -58,7 +67,8 @@ def main(argv=None):
     if not result:
         print("No movies found for that request")
     for movie in result:
-        print(movie["title"], "-", movie["release_date"], "-", movie["runtime_minutes"], "min")
+        #the id is shown so it can be used with: python -m user_profile.record_user_feedback --id <id> --action liked
+        print(movie["title"], "-", movie["release_date"], "-", movie["runtime_minutes"], "min", f'(id {movie["tmdb_id"]})')
     return 0
 
 
