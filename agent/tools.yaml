@@ -16,9 +16,9 @@ conventions:
   database: data/local/media.sqlite3 by default; --db overrides it. Relative paths resolve from the project root.
   cache: Remote results are saved only when --cache is supplied. Local operations create missing SQLite storage.
   null_filters: Omit unspecified filter fields or use JSON null. Date/runtime/language/rating limits are then unrestricted; genre lists become [], matching mode defaults to any, and include_adult defaults to false.
-  page: A positive integer, default 1; TMDB pages are limited to 500. Use has_more to decide whether to fetch another page.
-  details: List results can omit runtime. Fetch details for candidates requiring runtime validation; do not invent missing metadata.
-  workflow: Discover candidates, fetch necessary details, apply hard filters to a candidate batch, then rank eligible movies.
+  page: A positive integer, default 1; movie pages are limited to 500. Keyword search requires a positive page. Use has_more to decide whether to fetch another page.
+  details: List results can omit runtime and keywords. Fetch details or keyword snapshots before the corresponding final local checks; do not invent metadata.
+  workflow: Resolve genre/topic IDs, discover candidates, enrich required metadata, then apply hard filters and return eligible movies. Preference scoring is not implemented.
   memory: Shell invocations do not share Python variables. Save JSON to a file or pass it through stdin for later commands.
 
 # These keys are accepted inside the --filters JSON object.
@@ -26,6 +26,9 @@ filter_fields:
   include_genre_ids: 'Optional array of unique supported integer IDs; default []. Get IDs with genres.'
   exclude_genre_ids: 'Optional array of unique supported integer IDs; default []. Exclude movies having any listed genre.'
   genre_match: 'any (default) means OR; all means AND for included genres.'
+  include_keyword_ids: 'Optional array of unique positive TMDB keyword IDs; default []. Resolve names with keyword-search.'
+  exclude_keyword_ids: 'Optional array of unique positive keyword IDs to exclude; default []. Unknown keyword metadata cannot pass an active keyword constraint.'
+  keyword_match: 'any (default) means OR; all means AND for included keywords, independently of genre_match.'
   release_date_from: 'Optional inclusive primary release date, YYYY-MM-DD.'
   release_date_to: 'Optional inclusive primary release date, YYYY-MM-DD.'
   max_runtime_minutes: 'Optional positive integer; missing runtime cannot satisfy this constraint.'
@@ -35,6 +38,23 @@ filter_fields:
   include_adult: 'Boolean, default false. Unknown adult status is ineligible when false.'
 
 tools:
+  - name: keyword-search
+    description: Search a theme name for possible keyword ID/name matches without silently selecting an ambiguous topic.
+    arguments:
+      --query: Required nonempty theme name.
+      --page: Optional positive page number.
+    output: KeywordPage with keywords, page, and has_more. No movie cache is written.
+    example: python -m agent_tools.media keyword-search --query feminism
+
+  - name: keywords
+    description: Fetch validated keyword tags for one movie. Optional caching saves populated and known-empty snapshots.
+    arguments:
+      --tmdb-id: Required positive movie ID.
+      --cache: Optional flag to save tags; fetches and caches parent details when the movie is not cached yet.
+      --db: Optional database path used with --cache.
+    output: MovieKeywords with tmdb_id, keywords, and fetched_at. Cached movies expose keyword_ids; null is unfetched and [] is fetched-empty.
+    example: python -m agent_tools.media keywords --tmdb-id 603 --cache
+
   - name: search
     description: Resolve a title into possible TMDB movie matches; let the user or agent disambiguate versions.
     arguments:
@@ -116,3 +136,5 @@ examples:
     python -m agent_tools.media details --tmdb-id 603 --cache > /tmp/details.json
   validate_details: >-
     python -m agent_tools.media filter --input /tmp/details.json --filters '{"max_runtime_minutes":140}'
+  query_cached_theme: >-
+    python -m agent_tools.media local --filters '{"include_keyword_ids":[2383],"keyword_match":"any"}'

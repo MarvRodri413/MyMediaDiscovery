@@ -20,7 +20,7 @@ from agent_tools.native_tools import execute_tool
 from media_data_sources.local_movie_store import get_local_movie, upsert_movies
 from media_data_sources.movie_genres import SUPPORTED_MOVIE_GENRES
 from media_data_sources.tmdb_api_client import TMDBError
-from models import Movie, MovieFilters, MoviePage
+from models import Keyword, KeywordPage, Movie, MovieFilters, MovieKeywords, MoviePage
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -82,6 +82,37 @@ class MediaCLITests(unittest.TestCase):
         self.assertEqual(result, {"ok": True, "data": {
             str(genre_id): name for genre_id, name in SUPPORTED_MOVIE_GENRES.items()
         }})
+
+    def test_keyword_commands_delegate_and_cache_only_when_requested(self):
+        with patch("agent_tools.media.TMDBClient") as constructor:
+            client = constructor.return_value
+            client.search_keywords.return_value = KeywordPage([Keyword(2383, "feminism")])
+            status, result = self.invoke(["keyword-search", "--query", "feminism", "--page", "2"])
+            self.assertEqual(status, 0)
+            self.assertEqual(result["data"]["keywords"], [{"id": 2383, "name": "feminism"}])
+            client.search_keywords.assert_called_once_with("feminism", page=2)
+            client.get_movie_keywords.return_value = MovieKeywords(603, [], "time")
+            args = ["keywords", "--tmdb-id", "603", "--db", str(self.db)]
+            status, _ = self.invoke(args)
+            self.assertEqual(status, 0)
+            self.assertFalse(self.db.exists())
+            client.get_movie_details.return_value = self.movie
+            status, result = self.invoke([*args, "--cache"])
+            self.assertEqual(status, 0)
+            self.assertEqual(result["data"]["keywords"], [])
+            self.assertEqual(get_local_movie(self.db, 603).keyword_ids, [])
+            client.get_movie_details.assert_called_once_with(603)
+            self.assertEqual(client.close.call_count, 3)
+
+    def test_keyword_service_failures_are_json_errors_and_close_client(self):
+        with patch("agent_tools.media.TMDBClient") as constructor:
+            constructor.return_value.get_movie_keywords.side_effect = TMDBError("Malformed keyword response")
+            status, result = self.invoke(["keywords", "--tmdb-id", "603", "--cache", "--db", str(self.db)])
+            self.assertEqual(status, 1)
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["error"]["type"], "TMDBError")
+            constructor.return_value.close.assert_called_once()
+            self.assertFalse(self.db.exists())
 
     def test_local_commands_do_not_construct_tmdb_client(self):
         upsert_movies(self.db, [self.movie])
@@ -148,6 +179,44 @@ class MediaCLITests(unittest.TestCase):
                 self.assertEqual(status, 0)
                 self.assertEqual(result["data"], native)
                 self.assertEqual([movie["tmdb_id"] for movie in native["eligible_movies"]], expected)
+
+    def test_keyword_filters_agree_across_cli_local_native_and_saved_results(self):
+        movies = [
+            replace(self.movie, genre_ids=[27, 80], keyword_ids=[2383]),
+            replace(self.movie, tmdb_id=2, genre_ids=[27], keyword_ids=[11001]),
+            replace(self.movie, tmdb_id=3, genre_ids=[80], keyword_ids=[2383, 11001]),
+            replace(self.movie, tmdb_id=4, genre_ids=[27, 80], keyword_ids=None),
+            replace(self.movie, tmdb_id=5, genre_ids=[27, 80], keyword_ids=[]),
+        ]
+        upsert_movies(self.db, movies)
+        status, saved_page = self.invoke(["local", "--db", str(self.db)])
+        self.assertEqual(status, 0)
+        cases = [
+            ({"include_genre_ids": [27, 80], "genre_match": "all",
+              "include_keyword_ids": [2383, 11001], "keyword_match": "any"}, [603]),
+            ({"include_genre_ids": [27, 80], "genre_match": "any",
+              "include_keyword_ids": [2383, 11001], "keyword_match": "all"}, [3]),
+            ({"include_genre_ids": [27], "exclude_keyword_ids": [2383]}, [2, 5]),
+        ]
+        with patch("agent_tools.native_tools.DEFAULT_DB_PATH", self.db), \
+                patch("agent_tools.native_tools.TMDBClient") as native_api, \
+                patch("agent_tools.media.TMDBClient") as cli_api:
+            for filters, expected in cases:
+                with self.subTest(filters=filters):
+                    encoded = json.dumps(filters)
+                    status, local = self.invoke(["local", "--db", str(self.db), "--filters", encoded])
+                    self.assertEqual(status, 0)
+                    self.assertEqual(local["data"], execute_tool("query_local_movies", filters))
+                    self.assertEqual([movie["tmdb_id"] for movie in local["data"]["movies"]], expected)
+                    status, filtered = self.invoke(["filter", "--input", "-", "--filters", encoded],
+                                                   json.dumps(saved_page))
+                    self.assertEqual(status, 0)
+                    self.assertEqual(filtered["data"], execute_tool("filter_movies", {
+                        "movies": saved_page["data"]["movies"], **filters,
+                    }))
+                    self.assertEqual([movie["tmdb_id"] for movie in filtered["data"]["eligible_movies"]], expected)
+            native_api.assert_not_called()
+            cli_api.assert_not_called()
 
     def test_bad_arguments_and_failed_inputs_return_json_errors(self):
         calls = [

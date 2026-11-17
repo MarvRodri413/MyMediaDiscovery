@@ -3,6 +3,102 @@ Our application uses the users media preferences to recommend new shows, movies,
 
 ## Movie retrieval demo
 
+The current application entry point is `python -m agent.agent_loop "your request"`.
+Before retrieval, `build_request_context()` loads validated local settings (all
+unset when missing) alongside the original request and its hard filters. These
+remain separate: a saved soft preference never becomes an eligibility constraint.
+Invalid saved settings produce a clear error without changing the file.
+
+The parser submits constraints through the agent-only `submit_movie_filters`
+tool, reusing the shared filter schema and `MovieFilters` validation locally.
+It does not discover or cache movie candidates during parsing. Genre lookup is
+offline; resolving an explicitly requested theme can still call TMDB keyword
+search. The native data tool `discover_movies` retains its actual retrieval behavior.
+
+The application retrieves local candidates
+and tops up from TMDB when needed. With keyword constraints, it fetches and caches
+unknown tags before final local checks. Known-empty tags are reused. Each run is
+limited to 30 movie-keyword lookups, with 10 candidates enriched per fetched page
+and at most three TMDB pages. Cached enrichment also inspects at most three local
+pages per pass. A retrieval/enrichment failure returns verified nonempty partial
+results with a warning; if no verified results remain, it reports an actionable
+error and exits nonzero. Successful empty searches still exit zero. Runtime
+details are reused when already cached.
+The application displays up to five results while seeking ten eligible candidates.
+With active saved settings it enriches, scores, and selects movies using those
+preferences; current hard constraints always determine eligibility. With everything
+unset it retains the existing retrieval path and local database order. Settings are
+never rewritten by a movie request. Missing preference evidence is reported with
+a warning when it affects the selected recommendations.
+
+### Candidate pool and scoring APIs
+
+`find_movies(filters, preferences=settings)` gathers a bounded pool when settings
+are active, paginates cached candidates, and fills needed metadata with shared
+detail/keyword request limits. `score_candidates(movies, constraints, settings)`
+enforces hard constraints first, then returns scores, component evidence, coverage,
+and rejection reasons. All-unset settings preserve eligible order without hidden
+weights. Popularity is now retained in movie records and existing caches migrate
+automatically without losing data.
+
+See [the scoring contract](docs/scoring.md) for API usage, fixed slider mappings,
+rating confidence, tag semantics, and the conservative missing-evidence policy.
+`select_recommendations(result, count=5)` returns scored records with their explanations.
+The main loop returns ordinary movie dictionaries, preserving compatibility with
+the data tools. Expansion seeks ten eligible candidates or complete scoring evidence
+for the leading five, stopping at source exhaustion, three discovery pages, or the
+60-movie pool cap. Detail and keyword requests retain their separate 30-attempt
+budgets across the entire request. Low scores alone do not impose an extra search
+threshold or exclusion rule.
+
+### Explicit preference settings
+
+```bash
+python -m agent.agent_loop -p
+python -m agent.agent_loop --preferences
+```
+
+The menu edits release freshness, runtime, rating importance, popularity, and
+per-genre/per-theme affinities on a 1–10 scale. Every value starts at **No preference**
+(`null`), including missing genre/theme entries. The menu shows each scale's
+direction: freshness means release recency; low rating importance means ratings
+have little influence. It does not mean preferring poorly rated movies.
+
+Enter `clear` to unset an individual value, `7` to reset all, `s` to save and exit,
+or `c` to cancel. Changes are saved only on `s`; cancelling or interrupting during
+editing leaves the saved file untouched. If a save is interrupted, the message
+reports whether it completed or may have completed; reload before editing again.
+Neither save nor cancel starts a recommendation request.
+Settings live in the Git-ignored per-device `data/local/preferences.json`.
+Malformed settings produce an error without overwriting the file. Saving validates
+the complete version-1 schema and atomically replaces the previous file.
+Multiple menus may remain open, but a stale save is rejected even for edits to
+different fields. Reload and reapply the edits; settings are not merged automatically.
+The revision check and replacement share a short, nonblocking cross-process lock.
+It uses standard-library `msvcrt` byte locking on Windows and `fcntl` on Unix;
+the native backend is imported only during saves. No additional dependency is needed.
+A simultaneous save reports a conflict immediately. The small `preferences.json.lock`
+sidecar stays in place for coordination; its lock is released when the save ends.
+
+Python callers editing an existing file must use the revision from
+`load_preferences_with_revision(path)` and pass it as
+`save_preferences(path, settings, expected_revision=revision)`.
+Omitting the revision permits creation only, and cannot overwrite an existing file.
+
+Ordinary edits and saved theme edits work offline without Ollama. Adding a new
+theme uses an explicit TMDB keyword search and requires selecting a returned
+match; it needs TMDB credentials/connectivity. The selected keyword's ID and name
+are retained locally for future offline editing. Genre IDs come from the checked-in
+catalog. An affinity of 1 is a soft dislike, never an exclusion filter.
+
+These are manual settings, separate from the teammate's sample `user_prefs.json`
+and future conversation-based memory. Movie requests do not rewrite them. The
+[preferences module](user_profile/preferences.py) defines the saved schema;
+the scorer is also available separately. Saved values affect the next movie request.
+Design handoff and review notes are kept locally.
+
+The separate smoke-test runner below retains its original first-page behavior.
+
 The small runner uses Ollama's native tool calls directly, independently of
 mini-swe-agent. It currently supports movies only. For a local test:
 
@@ -48,15 +144,24 @@ inside these wrappers.
 
 The available names are `search_movies`, `discover_movies`, `get_movie_details`,
 `list_movie_genres`, `get_seed_recommendations`, `query_local_movies`, and
-`filter_movies`. Discovery/local/filter tools accept the `MovieFilters` fields
+`filter_movies`, `search_keywords`, and `get_movie_keywords`.
+Discovery/local/filter tools accept the `MovieFilters` fields
 directly as named arguments, such as `max_runtime_minutes=100`. The wrappers
 construct `MovieFilters` internally. Filtering takes the `movies` array from a
 previous result, or a list containing detail results. Preserve retrieved metadata
 rather than asking the model to reconstruct it.
 
+`search_keywords(query, page=1)` returns possible keyword ID/name matches.
+`get_movie_keywords(tmdb_id, cache=False)` returns a validated keyword snapshot.
+With caching enabled it obtains real parent movie details if needed and persists
+even an empty tag list. Movies returned from local storage expose `keyword_ids`:
+null means unfetched; [] means fetched-empty. Local keyword matching supports
+include/exclude IDs and independent `keyword_match` any/all semantics. It needs
+no TMDB request. Missing tags never pass active keyword constraints.
+
 Unspecified filter fields may be omitted or set to JSON `null` (Python `None`).
-Date, runtime, language, and rating limits are then unrestricted. Null genre
-lists become empty lists; matching mode defaults to `any` and `include_adult`
+Date, runtime, language, and rating limits are then unrestricted. Null genre and
+keyword lists become empty lists; matching modes default to `any` and `include_adult`
 defaults to `false`. A missing preference does not require that movie metadata
 field to be present. Actual limits, when supplied, are still validated/enforced.
 
@@ -114,6 +219,8 @@ and filtering logic remain in `media_data_sources/`.
 ```bash
 python -m agent_tools.media --help
 python -m agent_tools.media genres
+python -m agent_tools.media keyword-search --query feminism
+python -m agent_tools.media keywords --tmdb-id 603 --cache
 python -m agent_tools.media search --title "The Matrix" --year 1999 --cache
 python -m agent_tools.media details --tmdb-id 603 --cache
 python -m agent_tools.media local --filters '{"max_runtime_minutes":140}'
@@ -132,6 +239,11 @@ use at `data/local/media.sqlite3` and is ignored by Git. Use `--db` to select an
 local database. The tools do not automatically switch sources or relax filters;
 the agent chooses its next action based on results and warnings.
 
+SQLite migrations acquire a write reservation before inspecting the schema,
+waiting up to five seconds for another writer. Concurrent initializers recheck
+the schema after acquiring the reservation. Failed migrations/writes roll back
+and connections close; an exhausted wait is reported as a cache failure.
+
 Successful commands return `{"ok": true, "data": ...}`. Failures return
 `{"ok": false, "error": ...}` with a nonzero exit code. `--help` prints ordinary
 help text. To pass candidates between separate shell invocations:
@@ -143,4 +255,5 @@ python -m agent_tools.media filter --input /tmp/candidates.json --filters '{"inc
 
 List results can omit runtime. Fetch details for relevant candidates before
 applying runtime constraints; `details --cache` saves that additional metadata.
-MovieLens ingestion and the recommendation/ranking loop remain separate work.
+MovieLens ingestion remains separate work. Backend preference scoring is described
+above and is integrated into the main movie-request entry point.

@@ -2,6 +2,7 @@
 
 import inspect
 import json
+import sqlite3
 import tempfile
 import unittest
 from dataclasses import asdict, fields
@@ -14,7 +15,7 @@ from agent_tools import native_tools
 from media_data_sources.local_movie_store import get_local_movie, upsert_movies
 from media_data_sources.movie_genres import SUPPORTED_MOVIE_GENRES
 from media_data_sources.tmdb_api_client import TMDBError
-from models import Movie, MovieFilters, MoviePage
+from models import Keyword, KeywordPage, Movie, MovieFilters, MovieKeywords, MoviePage
 
 try:
     from ollama import ChatResponse, Tool
@@ -117,6 +118,59 @@ class NativeToolTests(unittest.TestCase):
             native_tools.get_seed_recommendations(603, page=3)
             client.get_seed_recommendations.assert_called_once_with(603, page=3)
             self.assertEqual(client.close.call_count, 3)
+
+    def test_keyword_tools_dispatch_and_cache_known_empty_snapshots(self):
+        with patch.object(native_tools, "TMDBClient") as factory:
+            client = factory.return_value
+            client.search_keywords.return_value = KeywordPage([Keyword(2383, "feminism")])
+            result = native_tools.execute_tool("search_keywords", {"query": "feminism", "page": 2})
+            self.assertEqual(result["keywords"], [{"id": 2383, "name": "feminism"}])
+            client.search_keywords.assert_called_once_with("feminism", page=2)
+            self.assertFalse(self.db.exists())
+            client.get_movie_keywords.return_value = MovieKeywords(603, [], "empty-time")
+            native_tools.execute_tool("get_movie_keywords", {"tmdb_id": 603})
+            self.assertFalse(self.db.exists())
+            client.get_movie_details.return_value = self.movie
+            native_tools.execute_tool("get_movie_keywords", {"tmdb_id": 603, "cache": True})
+            self.assertEqual(get_local_movie(self.db, 603).keyword_ids, [])
+            client.get_movie_details.assert_called_once_with(603)
+            native_tools.execute_tool("get_movie_keywords", {"tmdb_id": 603, "cache": True})
+            self.assertEqual(client.get_movie_details.call_count, 1)
+            self.assertEqual(client.close.call_count, 4)
+
+    def test_keyword_tool_arguments_are_validated_before_data_access(self):
+        cases = [("search_keywords", {}), ("search_keywords", {"query": " "}),
+                 ("search_keywords", {"query": "feminism", "page": True}),
+                 ("search_keywords", {"query": "feminism", "cache": True}),
+                 ("get_movie_keywords", {"tmdb_id": True}),
+                 ("get_movie_keywords", {"tmdb_id": 0}),
+                 ("get_movie_keywords", {"tmdb_id": 603, "cache": "yes"})]
+        with patch.object(native_tools, "TMDBClient") as factory:
+            for name, args in cases:
+                with self.subTest(name=name, args=args), self.assertRaises(ValidationError):
+                    native_tools.execute_tool(name, args)
+            factory.assert_not_called()
+        self.assertFalse(self.db.exists())
+
+    def test_keyword_failure_closes_client_without_writing_cache(self):
+        with patch.object(native_tools, "TMDBClient") as factory:
+            factory.return_value.get_movie_keywords.side_effect = TMDBError("Malformed keyword response")
+            with self.assertRaises(TMDBError):
+                native_tools.execute_tool("get_movie_keywords", {"tmdb_id": 603, "cache": True})
+            factory.return_value.close.assert_called_once()
+        self.assertFalse(self.db.exists())
+
+    def test_keyword_cache_write_failure_closes_client_and_preserves_existing_tags(self):
+        upsert_movies(self.db, [Movie(603, "Cached", adult=False, keyword_ids=[2383])])
+        with patch.object(native_tools, "TMDBClient") as factory, patch.object(
+            native_tools, "replace_movie_keywords", side_effect=sqlite3.OperationalError("database is locked")
+        ):
+            factory.return_value.get_movie_keywords.return_value = MovieKeywords(603, [], "time")
+            with self.assertRaises(sqlite3.OperationalError):
+                native_tools.execute_tool("get_movie_keywords", {"tmdb_id": 603, "cache": True})
+            factory.return_value.close.assert_called_once()
+            factory.return_value.get_movie_details.assert_not_called()
+        self.assertEqual(get_local_movie(self.db, 603).keyword_ids, [2383])
 
     def test_genre_listing_uses_supported_catalog_without_credentials_or_services(self):
         with patch.dict("os.environ", {}, clear=True), patch.object(
