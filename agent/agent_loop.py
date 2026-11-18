@@ -8,6 +8,7 @@ from dataclasses import asdict
 
 from agent.errors import AgentError
 from user_profile.preferences import required_movie_fields, run_preference_menu
+from recommendation_ranking.learned_profile_ranking import rank_movies
 from user_profile.profile_reader import load_profile, movie_field, seen_ids
 
 
@@ -30,7 +31,14 @@ def run(user_request):
     filters = context.hard_filters
     print("Filters:", filters)
     if not required_movie_fields(context.saved_preferences):
-        return drop_reacted(find_movies(filters))[:DEFAULT_RESULT_COUNT]
+        # No explicit settings: rank by rating quality plus any like/dislike history,
+        # and skip movies already reacted to, instead of showing local database order.
+        movies = find_movies(filters)
+        profile = load_profile()
+        if not seen_ids(profile):  
+            #no reactions yet: keep retrieval order, as scoring.md documents
+            return movies[:DEFAULT_RESULT_COUNT]
+        return rank_movies(movies, profile, top_n=DEFAULT_RESULT_COUNT, include_scores=False)
 
     from agent.recommendation_policy import score_retrieved_movies
 
@@ -68,7 +76,9 @@ def main(argv=None):
         print("No movies found for that request")
     for movie in result:
         #the id is shown so it can be used with: python -m user_profile.record_user_feedback --id <id> --action liked
-        print(movie["title"], "-", movie["release_date"], "-", movie["runtime_minutes"], "min", f'(id {movie["tmdb_id"]})')
+        runtime = f'{movie["runtime_minutes"]} min' if movie.get("runtime_minutes") else "runtime unknown"
+        suffix = f' (id {movie["tmdb_id"]})' if movie.get("tmdb_id") else ""
+        print(movie["title"], "-", movie["release_date"], "-", runtime + suffix)
     return 0
 
 

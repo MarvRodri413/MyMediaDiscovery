@@ -2,4 +2,5 @@ mini-swe-agent==2.4.6
 requests
 python-dotenv
 jsonschema
+pyyaml
 ollama>=0.6.3

@@ -7,8 +7,9 @@ No network, model, or database. Hard constraints are applied before this
 (filtering rules); this only orders what is left. Movies the user already
 reacted to are dropped. Scores are 0-1; higher is a better fit.
 
-For a brand-new user (empty profile) every personal signal is neutral, so the
-order falls back to rating quality: well-rated, widely-voted movies first.
+With an empty profile every personal signal is neutral, so this would order by
+rating quality alone. agent_loop does not call it in that case: a user with no
+reactions yet keeps the retrieval order that scoring.md documents.
 """
 
 from dataclasses import asdict
@@ -62,19 +63,25 @@ def score_movie(movie, profile):
     return round(score, 4), {name: round(value, 4) for name, value in parts.items()}
 
 
-def rank_movies(movies, profile, top_n=None):
-    """Return movies (as dicts) with 'score' and 'score_parts' added, best first.
+def rank_movies(movies, profile, top_n=None, include_scores=True):
+    """Return movies (as dicts), best first, with already-reacted movies removed.
 
-    Already-reacted movies are removed. Ties break toward more votes, then lower ID,
-    so the order is stable between runs.
+    include_scores=True adds 'score' and 'score_parts' to each dict, for explanations.
+    include_scores=False returns the plain movie records unchanged, so they can still be
+    fed back to the native/CLI data tools (their schemas reject extra keys).
+    Ties break toward more votes, then lower ID, so the order is stable between runs.
     """
     skip = seen_ids(profile)
     ranked = []
     for movie in movies:
         record = dict(movie) if isinstance(movie, dict) else asdict(movie)
-        if record["tmdb_id"] in skip:
+        if record.get("tmdb_id") in skip:
             continue
         score, parts = score_movie(record, profile)
-        ranked.append({**record, "score": score, "score_parts": parts})
-    ranked.sort(key=lambda m: (-m["score"], -(m.get("vote_count") or 0), m["tmdb_id"]))
-    return ranked[:top_n] if top_n is not None else ranked
+        ranked.append((score, record, parts))
+    ranked.sort(key=lambda item: (-item[0], -(item[1].get("vote_count") or 0), item[1].get("tmdb_id") or 0))
+    if include_scores:
+        results = [{**record, "score": score, "score_parts": parts} for score, record, parts in ranked]
+    else:
+        results = [record for _, record, _ in ranked]
+    return results[:top_n] if top_n is not None else results
