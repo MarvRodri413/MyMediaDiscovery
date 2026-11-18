@@ -1,4 +1,3 @@
-#Checks the agent’s output against MovieLens
 """Offline evaluation: does the ranker beat simple baselines on real MovieLens ratings?
 
 Method (no held-out rating ever reaches a profile):
@@ -29,7 +28,7 @@ from math import log2
 from media_data_sources.movielens_dataset_loader import (
     DEFAULT_DATASET_DIR, build_movie_catalog, load_movie_links, load_movies, load_ratings,
 )
-from recommendation_ranking.rank_media_for_profile import rank_movies
+from recommendation_ranking.learned_profile_ranking import rank_movies
 from user_profile.build_profile_from_ratings import build_profile
 
 LIKED_RATING = 4.0

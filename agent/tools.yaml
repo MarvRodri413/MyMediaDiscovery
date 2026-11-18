@@ -18,7 +18,7 @@ conventions:
   null_filters: Omit unspecified filter fields or use JSON null. Date/runtime/language/rating limits are then unrestricted; genre lists become [], matching mode defaults to any, and include_adult defaults to false.
   page: A positive integer, default 1; movie pages are limited to 500. Keyword search requires a positive page. Use has_more to decide whether to fetch another page.
   details: List results can omit runtime and keywords. Fetch details or keyword snapshots before the corresponding final local checks; do not invent metadata.
-  workflow: Resolve genre/topic IDs, discover candidates, enrich required metadata, then apply hard filters and return eligible movies. Preference scoring is not implemented.
+  workflow: Resolve genre/topic IDs, discover candidates, enrich required metadata, then apply hard filters and return eligible movies. Preference scoring is done by the agent, not by these tools
   memory: Shell invocations do not share Python variables. Save JSON to a file or pass it through stdin for later commands.
 
 # These keys are accepted inside the --filters JSON object.
