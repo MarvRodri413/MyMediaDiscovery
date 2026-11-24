@@ -27,17 +27,42 @@ class PreferenceScoringTests(unittest.TestCase):
 
     def test_all_unset_preserves_eligible_order_without_hidden_scores(self):
         movies = [replace(self.movie, tmdb_id=8), self.movie, replace(self.movie, adult=True, tmdb_id=3)]
-        settings = {**default_preferences(), "genre_affinities": {"28": None},
-                    "theme_affinities": {"2383": {"name": "feminism", "value": None}}}
+        settings = default_preferences()
         result = score_candidates(movies, MovieFilters(), settings, as_of=TODAY)
         self.assertEqual(self.ids(result), [8, 1])
         self.assertTrue(all(record.score is None and record.components == {} for record in result.scored_movies))
         self.assertEqual(result.rejected_movies[0].reasons, ["adult_excluded"])
 
-    def test_freshness_direction_uses_release_date_and_fixed_as_of(self):
+    def test_freshness_importance_always_favors_newer_release_dates(self):
         old = replace(self.movie, tmdb_id=2, release_date="1980-01-01", fetched_at="2099-01-01")
-        self.assertEqual(self.ids(self.score([old, self.movie], release_freshness=10)), [1, 2])
-        self.assertEqual(self.ids(self.score([self.movie, old], release_freshness=1)), [2, 1])
+        recent = replace(self.movie, tmdb_id=3, release_date="2025-02-17")
+        for importance in range(1, 11):
+            with self.subTest(importance=importance):
+                result = self.score([old, recent, self.movie], release_freshness=importance)
+                self.assertEqual(self.ids(result), [1, 3, 2])
+                self.assertEqual(result.scored_movies[0].components["release_freshness"]["weight"], importance / 10)
+                self.assertEqual(result.scored_movies[0].score, 100)
+
+    def test_freshness_importance_changes_tradeoff_with_other_preferences(self):
+        old_short = replace(self.movie, tmdb_id=2, release_date="1980-01-01", runtime_minutes=60)
+        new_longer = replace(self.movie, runtime_minutes=100)
+        movies = [old_short, new_longer]
+        self.assertEqual(self.ids(self.score(movies, runtime_preference=1, release_freshness=1)), [2, 1])
+        self.assertEqual(self.ids(self.score(movies, runtime_preference=1, release_freshness=10)), [1, 2])
+
+    def test_freshness_eight_does_not_demote_obsession_below_older_releases(self):
+        releases = ("2025-02-17", "2025-07-07", "2025-12-19", "2026-01-16", "2026-02-25", "2026-05-13")
+        movies = [replace(self.movie, tmdb_id=i, release_date=released, genre_ids=[27], runtime_minutes=100)
+                  for i, released in enumerate(releases, 1)]
+        movies[-1] = replace(movies[-1], title="Obsession", runtime_minutes=109)
+        movies.append(replace(self.movie, tmdb_id=7, release_date="2026-10-01", genre_ids=[27], runtime_minutes=140))
+        settings = {**default_preferences(), "release_freshness": 8}
+        broad = score_candidates(movies, MovieFilters(include_genre_ids=[27]), settings, as_of=TODAY)
+        capped = score_candidates(movies, MovieFilters(include_genre_ids=[27], max_runtime_minutes=120), settings, as_of=TODAY)
+        self.assertEqual(self.ids(broad), [7, 6, 5, 4, 3, 2, 1])
+        self.assertEqual(self.ids(capped), [6, 5, 4, 3, 2, 1])
+        self.assertEqual(capped.scored_movies[0].movie.title, "Obsession")
+        self.assertEqual(capped.scored_movies[0].score, broad.scored_movies[1].score)
 
     def test_runtime_direction_and_intermediate_target(self):
         short = replace(self.movie, runtime_minutes=60)
@@ -91,24 +116,7 @@ class PreferenceScoringTests(unittest.TestCase):
         self.assertEqual(self.ids(self.score(movies, runtime_preference=1, rating_importance=1)), [1, 2])
         self.assertEqual(self.ids(self.score(movies, runtime_preference=1, rating_importance=10)), [2, 1])
 
-    def test_affinity_uses_matches_without_excluding_disliked_genres(self):
-        matched = self.movie
-        absent = replace(self.movie, tmdb_id=2, genre_ids=[])
-        result = self.score([matched, absent], genre_affinities={"18": 1})
-        self.assertEqual(self.ids(result), [2, 1])
-        self.assertEqual(result.rejected_movies, [])
-        self.assertEqual(result.scored_movies[0].score, 50)
-        self.assertEqual(result.scored_movies[1].score, 0)
 
-    def test_theme_unknown_empty_and_populated_evidence_remain_distinct(self):
-        unknown = replace(self.movie, tmdb_id=2, keyword_ids=None)
-        matched = replace(self.movie, tmdb_id=3, keyword_ids=[2383])
-        result = self.score([unknown, self.movie, matched],
-                            theme_affinities={"2383": {"name": "feminism", "value": 10}})
-        self.assertEqual(self.ids(result), [3, 1, 2])
-        self.assertEqual([record.score for record in result.scored_movies], [100, 50, None])
-        self.assertEqual(result.scored_movies[-1].missing_fields, ["keyword_ids"])
-        self.assertIsNone(result.scored_movies[-1].components["theme_affinities"]["score"])
 
     def test_missing_unfavorable_component_cannot_improve_rank(self):
         complete = replace(self.movie, runtime_minutes=180, vote_average=9)

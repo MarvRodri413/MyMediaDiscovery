@@ -7,6 +7,7 @@ import unittest
 from io import StringIO
 from pathlib import Path
 from contextlib import redirect_stdout
+from unittest.mock import patch
 
 from media_data_sources.movielens_dataset_loader import (
     build_movie_catalog, load_movie_links, load_movies, load_ratings,
@@ -115,6 +116,28 @@ class ScorerTests(unittest.TestCase):
         self.assertAlmostEqual(result["ndcg"], 1 / (1 + 1 / 1.5849625007211562))
         self.assertEqual(metrics_at_k([5, 6], {1}, 2)["hit_rate"], 0.0)
         self.assertEqual(metrics_at_k([1], set(), 1)["recall"], 0.0)
+
+    def test_invalid_k_is_rejected_before_loading_data(self):
+        for k in (0, -1, True, 2.5):
+            with self.subTest(k=k), patch(
+                "recommendation_ranking.score_recommendations_against_movielens.load_movies"
+            ) as load:
+                with self.assertRaisesRegex(ValueError, "k must be a positive integer"):
+                    evaluate(self.root, k=k)
+                load.assert_not_called()
+                with self.assertRaisesRegex(ValueError, "k must be a positive integer"):
+                    metrics_at_k([1, 2], {1}, k)
+
+    def test_cli_invalid_k_returns_json_error_before_loading_data(self):
+        for k in (0, -1):
+            with self.subTest(k=k), patch(
+                "recommendation_ranking.score_recommendations_against_movielens.load_movies"
+            ) as load, redirect_stdout(StringIO()) as output:
+                self.assertEqual(main(["--k", str(k)]), 1)
+                result = json.loads(output.getvalue())
+                self.assertFalse(result["ok"])
+                self.assertIn("k must be a positive integer", result["error"])
+                load.assert_not_called()
 
     def test_ranker_finds_each_users_genre_and_beats_random(self):
         result = evaluate(self.root, k=3, min_train=10, seed=1)

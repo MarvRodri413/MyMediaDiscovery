@@ -6,7 +6,6 @@ raise normal exceptions for the harness to handle. No model or agent loop runs
 here, and importing this module does not load credentials or open a database.
 """
 
-from contextlib import closing
 from dataclasses import asdict, is_dataclass
 
 from jsonschema import Draft202012Validator, FormatChecker
@@ -21,14 +20,16 @@ from media_data_sources.local_movie_store import (
 )
 from media_data_sources.media_filtering_rules import filter_movies as _filter_movies
 from media_data_sources.movie_genres import SUPPORTED_MOVIE_GENRES
+from media_data_sources.movie_source import movie_client, exclude_skipped, get_excluded_movie_ids
 from media_data_sources.tmdb_api_client import TMDBClient
-from models import Movie, MovieFilters, MoviePage
+from models import Movie, MovieFilters, MoviePage, is_valid_runtime_minutes
 
 
 def _remote(method: str, *args, cache: bool = False, **kwargs):
     # Method names are supplied only by the fixed wrappers below, never by the model.
-    with closing(TMDBClient()) as client:
+    with movie_client(TMDBClient) as client:
         result = getattr(client, method)(*args, **kwargs)
+    result = exclude_skipped(result)
     if cache:
         upsert_movies(DEFAULT_DB_PATH, result.movies if isinstance(result, MoviePage) else [result])
     return asdict(result) if is_dataclass(result) else result
@@ -55,7 +56,7 @@ def search_keywords(query: str, page: int = 1) -> dict:
 def get_movie_keywords(tmdb_id: int, cache: bool = False) -> dict:
     """Fetch validated tags; optional caching preserves even known-empty snapshots."""
     parent = None
-    with closing(TMDBClient()) as client:
+    with movie_client(TMDBClient) as client:
         result = client.get_movie_keywords(tmdb_id)
         if cache and _get_local_movie(DEFAULT_DB_PATH, tmdb_id) is None:
             parent = client.get_movie_details(tmdb_id)
@@ -71,7 +72,7 @@ def get_movie_details(tmdb_id: int, source: str = "tmdb", cache: bool = False) -
     if source == "local":
         if cache:
             raise ValueError("cache applies only to fetched TMDB results")
-        movie = _get_local_movie(DEFAULT_DB_PATH, tmdb_id)
+        movie = None if tmdb_id in get_excluded_movie_ids() else _get_local_movie(DEFAULT_DB_PATH, tmdb_id)
         return asdict(movie) if movie is not None else None
     if source != "tmdb":
         raise ValueError("source must be 'tmdb' or 'local'")
@@ -91,7 +92,8 @@ def get_seed_recommendations(tmdb_id: int, page: int = 1, cache: bool = False) -
 def query_local_movies(title: str | None = None, page: int = 1, **filters) -> dict:
     """Query cached movies; SQL/shared filtering returns 20 eligible records per page."""
     criteria = MovieFilters(**filters)
-    return asdict(_query_local_movies(DEFAULT_DB_PATH, criteria, title=title, page=page))
+    return asdict(_query_local_movies(DEFAULT_DB_PATH, criteria, title=title, page=page,
+                                    exclude_ids=get_excluded_movie_ids()))
 
 
 def query_local_candidates(page: int = 1, **filters) -> dict:
@@ -99,7 +101,8 @@ def query_local_candidates(page: int = 1, **filters) -> dict:
 
     Deliberately absent from model tools; candidate enrichment is application policy.
     """
-    return asdict(_query_local_candidates(DEFAULT_DB_PATH, MovieFilters(**filters), page=page))
+    return asdict(_query_local_candidates(DEFAULT_DB_PATH, MovieFilters(**filters), page=page,
+                                        exclude_ids=get_excluded_movie_ids()))
 
 
 def filter_movies(movies: list[dict], exclude_ids: list[int] | None = None, **filters) -> dict:
@@ -114,8 +117,11 @@ def filter_movies(movies: list[dict], exclude_ids: list[int] | None = None, **fi
         fields = dict(movie)
         if fields.pop("media_type", "movie") != "movie":
             raise ValueError("Only movies are supported")
+        runtime = fields.get("runtime_minutes")
+        if runtime is not None and not is_valid_runtime_minutes(runtime):
+            raise ValueError("runtime_minutes must be a positive integer or null")
         candidates.append(Movie(**fields))
-    return asdict(_filter_movies(candidates, criteria, exclude_ids))
+    return asdict(_filter_movies(candidates, criteria, set(exclude_ids or ()) | get_excluded_movie_ids()))
 
 
 _GENRE_OPTIONS = ", ".join(f"{genre_id}={name}" for genre_id, name in SUPPORTED_MOVIE_GENRES.items())
@@ -177,7 +183,7 @@ MOVIE_SCHEMA = {
         "genre_ids": {"type": ["array", "null"], "items": {"type": "integer"}},
         "keyword_ids": {"type": ["array", "null"], "items": {"type": "integer", "minimum": 1}},
         "adult": {"type": ["boolean", "null"]},
-        "runtime_minutes": {"type": ["integer", "null"]},
+        "runtime_minutes": {"type": ["integer", "null"], "minimum": 1},
         "vote_average": {"type": ["number", "null"]},
         "vote_count": {"type": ["integer", "null"]},
         "popularity": {"type": ["number", "null"], "minimum": 0},

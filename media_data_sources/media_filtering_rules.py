@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 from datetime import date
 
-from models import FilterResult, Movie, MovieFilters, RejectedMovie, validate_movie_keyword_ids
+from models import FilterResult, Movie, MovieFilters, RejectedMovie, is_valid_runtime_minutes, validate_movie_keyword_ids
 
 
 def _parse_date(value: str, name: str) -> date:
@@ -111,7 +111,7 @@ def filter_movies(
                         reasons.append("released_after_maximum")
 
         if constraints.max_runtime_minutes is not None:
-            if movie.runtime_minutes is None or movie.runtime_minutes <= 0:
+            if not is_valid_runtime_minutes(movie.runtime_minutes):
                 reasons.append("missing_runtime")
             elif movie.runtime_minutes > constraints.max_runtime_minutes:
                 reasons.append("runtime_exceeded")

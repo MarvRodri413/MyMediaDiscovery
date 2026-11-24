@@ -11,7 +11,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from agent import agent_loop
-from media_data_sources.tmdb_api_client import TMDBError
 from user_profile import preferences
 
 
@@ -19,10 +18,9 @@ class PreferenceModelTests(unittest.TestCase):
     def test_defaults_are_all_unset_and_independent(self):
         first, second = preferences.default_preferences(), preferences.default_preferences()
         self.assertTrue(all(first[field] is None for field in preferences.SLIDERS))
-        self.assertEqual(first["genre_affinities"], {})
-        self.assertEqual(first["theme_affinities"], {})
-        first["genre_affinities"]["28"] = 8
-        self.assertEqual(second["genre_affinities"], {})
+        self.assertEqual(set(first), {"schema_version", *preferences.SLIDERS})
+        first["runtime_preference"] = 8
+        self.assertIsNone(second["runtime_preference"])
         preferences.validate_preferences(second)
 
     def test_nullable_values_and_all_integer_slider_positions(self):
@@ -30,40 +28,23 @@ class PreferenceModelTests(unittest.TestCase):
         for value in [None, *range(1, 11)]:
             for field in preferences.SLIDERS:
                 settings[field] = value
-            settings["genre_affinities"] = {"28": value}
-            settings["theme_affinities"] = {"2383": {"name": "feminism", "value": value}}
             preferences.validate_preferences(settings)
 
     def test_invalid_values_rejected_for_every_setting_kind(self):
         for value in [True, False, "5", 5.0, 1.5, 0, -1, 11, [], {}]:
-            for field in [*preferences.SLIDERS, "genre_affinities", "theme_affinities"]:
+            for field in preferences.SLIDERS:
                 with self.subTest(value=value, field=field):
                     settings = preferences.default_preferences()
-                    settings[field] = ({"28": value} if field == "genre_affinities" else
-                                       {"2383": {"name": "feminism", "value": value}} if field == "theme_affinities" else value)
+                    settings[field] = value
                     with self.assertRaises(preferences.PreferencesError):
                         preferences.validate_preferences(settings)
 
-    def test_schema_and_affinity_identity_validation(self):
-        invalid_updates = [
-            {"schema_version": True}, {"schema_version": 2}, {"schema_version": "1"},
-            {"unknown": None}, {"genre_affinities": []}, {"theme_affinities": []},
-            {"genre_affinities": {"999": 8}}, {"genre_affinities": {28: 8}},
-            {"theme_affinities": {"0": {"name": "zero", "value": 8}}},
-            {"theme_affinities": {"-1": {"name": "negative", "value": 8}}},
-            {"theme_affinities": {"02383": {"name": "alias", "value": 8}}},
-            {"theme_affinities": {True: {"name": "boolean", "value": 8}}},
-            {"theme_affinities": {"1.5": {"name": "fraction", "value": 8}}},
-            {"theme_affinities": {"2383": {"name": " ", "value": 8}}},
-            {"theme_affinities": {"2383": {"name": 3, "value": 8}}},
-            {"theme_affinities": {"2383": {"value": 8}}},
-            {"theme_affinities": {"2383": 8}},
-        ]
-        for update in invalid_updates:
-            with self.subTest(update=update):
-                with self.assertRaises(preferences.PreferencesError):
-                    preferences.validate_preferences({**preferences.default_preferences(), **update})
-        for settings in [None, [], {}, {"schema_version": 1}]:
+    def test_schema_validation_rejects_removed_fields(self):
+        for update in ({"schema_version": True}, {"schema_version": 1}, {"schema_version": "2"},
+                       {"unknown": None}, {"genre_affinities": {}}, {"theme_affinities": {}}):
+            with self.subTest(update=update), self.assertRaises(preferences.PreferencesError):
+                preferences.validate_preferences({**preferences.default_preferences(), **update})
+        for settings in (None, [], {}, {"schema_version": 2}):
             with self.assertRaises(preferences.PreferencesError):
                 preferences.validate_preferences(settings)
 
@@ -78,11 +59,9 @@ class PreferenceFileTests(unittest.TestCase):
         self.assertEqual(preferences.load_preferences(self.path), preferences.default_preferences())
         self.assertFalse(self.path.parent.exists())
 
-    def test_round_trip_retains_ids_names_and_no_preference(self):
+    def test_round_trip_retains_sliders_and_no_preference(self):
         settings = preferences.default_preferences()
-        settings.update(runtime_preference=2, rating_importance=10,
-                        genre_affinities={"28": 1, "35": None},
-                        theme_affinities={"2383": {"name": "feminism", "value": 8}})
+        settings.update(runtime_preference=2, rating_importance=10)
         preferences.save_preferences(self.path, settings)
         before = self.path.read_bytes()
         self.assertEqual(preferences.load_preferences(self.path), settings)
@@ -92,12 +71,26 @@ class PreferenceFileTests(unittest.TestCase):
     def test_invalid_saved_files_are_preserved(self):
         self.path.parent.mkdir()
         for content in [b"not json", b"\xff", b"[]", b'{"schema_version": 99}',
-                        json.dumps({**preferences.default_preferences(), "schema_version": 2}).encode()]:
+                        json.dumps({**preferences.default_preferences(), "schema_version": 3}).encode()]:
             with self.subTest(content=content):
                 self.path.write_bytes(content)
                 with self.assertRaises(preferences.PreferencesError):
                     preferences.load_preferences(self.path)
                 self.assertEqual(self.path.read_bytes(), content)
+
+    def test_legacy_settings_drop_removed_preferences_without_writing_during_read(self):
+        self.path.parent.mkdir()
+        legacy = {**preferences.default_preferences(), "schema_version": 1, "release_freshness": 8,
+                  "genre_affinities": {"27": 10},
+                  "theme_affinities": {"2383": {"name": "feminism", "value": 10}}}
+        self.path.write_text(json.dumps(legacy))
+        before = self.path.read_bytes()
+        settings, revision = preferences.load_preferences_with_revision(self.path)
+        self.assertEqual(settings, {**preferences.default_preferences(), "release_freshness": 8})
+        self.assertEqual(preferences.required_movie_fields(settings), {"release_date"})
+        self.assertEqual(self.path.read_bytes(), before)
+        preferences.save_preferences(self.path, settings, expected_revision=revision)
+        self.assertEqual(json.loads(self.path.read_text()), settings)
 
     def test_validation_precedes_all_writes(self):
         with self.assertRaises(preferences.PreferencesError):
@@ -152,60 +145,29 @@ class PreferenceMenuTests(unittest.TestCase):
     def test_offline_edits_save_only_explicit_values(self):
         with patch("agent_tools.native_tools.search_keywords") as search, \
                 patch("agent.agent_filters.Client") as model:
-            output = self.menu(["1", "10", "2", "2", "3", "1", "4", "5", "5", "28", "1", "s"])
+            output = self.menu(["1", "10", "2", "2", "3", "1", "4", "5", "s"])
         settings = preferences.load_preferences(self.path)
         self.assertEqual([settings[field] for field in preferences.SLIDERS], [10, 2, 1, 5])
-        self.assertEqual(settings["genre_affinities"], {"28": 1})
-        self.assertEqual(settings["theme_affinities"], {})
         self.assertIn("No preference", output)
         self.assertIn("used to rank eligible movies", output)
+        self.assertIn("5. Reset all", output)
+        self.assertNotIn("Genre preferences", output)
+        self.assertNotIn("Topic preferences", output)
         model.assert_not_called()
         search.assert_not_called()
 
     def test_invalid_input_retries_and_individual_clear(self):
         self.menu(["bad", "1", "0", "1.5", "true", "11", "8", "1", "clear",
-                   "5", "999", "5", "28", "10", "5", "28", "clear", "s"])
+                   "6", "s"])
         self.assertEqual(preferences.load_preferences(self.path), preferences.default_preferences())
 
-    def test_explicit_theme_selection_preserved_and_editable_offline(self):
-        matches = {"keywords": [{"id": 2383, "name": "feminism"}, {"id": 11001, "name": "religion"}],
-                   "has_more": True, "page": 1}
-        with patch("agent_tools.native_tools.search_keywords", return_value=matches) as search:
-            self.menu(["6", "search", "religion", "2", "8", "s"])
-        search.assert_called_once_with("religion")
-        self.assertEqual(preferences.load_preferences(self.path)["theme_affinities"],
-                         {"11001": {"name": "religion", "value": 8}})
-        with patch("agent_tools.native_tools.search_keywords") as search:
-            output = self.menu(["6", "11001", "9", "s"])
-            self.assertIn("religion = 8", output)
-            search.assert_not_called()
-            self.menu(["6", "11001", "clear", "s"])
-        self.assertEqual(preferences.load_preferences(self.path)["theme_affinities"], {})
 
-    def test_theme_search_never_silently_selects_or_guesses(self):
-        for match_number in ["", "3", "2383"]:
-            with self.subTest(match_number=match_number), \
-                    patch("agent_tools.native_tools.search_keywords", return_value={
-                        "keywords": [{"id": 2383, "name": "feminism"}], "has_more": False}):
-                self.menu(["6", "search", "feminism", match_number, "s"])
-            self.assertEqual(preferences.load_preferences(self.path)["theme_affinities"], {})
-        self.menu(["6", "2383", "s"])
-        self.assertEqual(preferences.load_preferences(self.path)["theme_affinities"], {})
 
-    def test_theme_failure_and_empty_search_preserve_existing_settings(self):
-        settings = {**preferences.default_preferences(), "theme_affinities": {"2383": {"name": "feminism", "value": 7}}}
-        for effect in [TMDBError("safe service failure"), {"keywords": [], "has_more": False}]:
-            _, revision = preferences.load_preferences_with_revision(self.path)
-            preferences.save_preferences(self.path, settings, expected_revision=revision)
-            with patch("agent_tools.native_tools.search_keywords", side_effect=[effect]):
-                self.menu(["6", "search", "religion", "s"])
-            self.assertEqual(preferences.load_preferences(self.path), settings)
 
     def test_reset_returns_everything_to_unset(self):
-        settings = {**preferences.default_preferences(), "runtime_preference": 8,
-                    "genre_affinities": {"28": 5}, "theme_affinities": {"2383": {"name": "feminism", "value": 7}}}
+        settings = {**preferences.default_preferences(), "runtime_preference": 8}
         preferences.save_preferences(self.path, settings)
-        self.menu(["7", "s"])
+        self.menu(["5", "s"])
         self.assertEqual(preferences.load_preferences(self.path), preferences.default_preferences())
 
     def test_cancel_and_interruption_do_not_write(self):
@@ -215,7 +177,7 @@ class PreferenceMenuTests(unittest.TestCase):
                 self.assertFalse(self.path.exists())
                 preferences.save_preferences(self.path, preferences.default_preferences())
                 before = self.path.read_bytes()
-                self.menu(["7", final_answer])
+                self.menu(["5", final_answer])
                 self.assertEqual(self.path.read_bytes(), before)
                 self.path.unlink()
 

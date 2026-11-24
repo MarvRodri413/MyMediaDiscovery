@@ -5,7 +5,7 @@ Score hard-filter-eligible movies against a user profile and sort them.
 
 No network, model, or database. Hard constraints are applied before this
 (filtering rules); this only orders what is left. Movies the user already
-reacted to are dropped. Scores are 0-1; higher is a better fit.
+disliked are dropped. Scores are 0-1; higher is a better fit.
 
 With an empty profile every personal signal is neutral, so this would order by
 rating quality alone. agent_loop does not call it in that case: a user with no
@@ -14,7 +14,7 @@ reactions yet keeps the retrieval order that scoring.md documents.
 
 from dataclasses import asdict
 
-from user_profile.profile_reader import features_of, movie_field, seen_ids
+from user_profile.profile_reader import features_of, movie_field
 
 PART_WEIGHTS = {"genre": 0.40, "quality": 0.25, "runtime": 0.15, "language": 0.10, "decade": 0.10}
 PRIOR_RATING = 6.5   # TMDB-wide typical average, used to shrink low-vote ratings
@@ -64,14 +64,14 @@ def score_movie(movie, profile):
 
 
 def rank_movies(movies, profile, top_n=None, include_scores=True):
-    """Return movies (as dicts), best first, with already-reacted movies removed.
+    """Return movies (as dicts), best first, with explicitly disliked movies removed.
 
     include_scores=True adds 'score' and 'score_parts' to each dict, for explanations.
     include_scores=False returns the plain movie records unchanged, so they can still be
     fed back to the native/CLI data tools (their schemas reject extra keys).
     Ties break toward more votes, then lower ID, so the order is stable between runs.
     """
-    skip = seen_ids(profile)
+    skip = set(profile["disliked_ids"])
     ranked = []
     for movie in movies:
         record = dict(movie) if isinstance(movie, dict) else asdict(movie)

@@ -1,9 +1,7 @@
 """Profile building, the feedback loop, ranking, and agent_loop wiring (no network or Ollama)."""
 
 import json
-import sys
 import tempfile
-import types
 import unittest
 from dataclasses import asdict
 from pathlib import Path
@@ -124,10 +122,10 @@ class RankingTests(unittest.TestCase):
         self.assertEqual([m["tmdb_id"] for m in ranked], [2, 1])
         self.assertGreater(ranked[0]["score"], ranked[1]["score"])
 
-    def test_already_reacted_movies_are_never_recommended(self):
+    def test_only_disliked_movies_are_excluded(self):
         self.assertEqual(seen_ids(self.profile), {100, 101, 102})
-        ranked = rank_movies([movie(100, [SCIFI]), movie(5, [SCIFI])], self.profile)
-        self.assertEqual([m["tmdb_id"] for m in ranked], [5])
+        ranked = rank_movies([movie(100, [SCIFI]), movie(102, [COMEDY]), movie(5, [SCIFI])], self.profile)
+        self.assertEqual({m["tmdb_id"] for m in ranked}, {5, 100})
 
     def test_new_user_falls_back_to_rating_quality(self):
         good = movie(1, [SCIFI], vote_average=8.5, vote_count=5000)
@@ -155,29 +153,6 @@ class RankingTests(unittest.TestCase):
 
     def test_top_n(self):
         self.assertEqual(len(rank_movies([movie(i, [SCIFI]) for i in range(1, 9)], new_profile(), top_n=5)), 5)
-
-
-class DropReactedTests(unittest.TestCase):
-    def test_agent_loop_drops_movies_the_user_already_reacted_to(self):
-        # agent_loop imports user_profile.preferences (a separate module), so stub it
-        # to test only the reacted-movie filter.
-        stub = types.ModuleType("user_profile.preferences")
-        stub.required_movie_fields = lambda preferences: []
-        stub.run_preference_menu = lambda: None
-        with patch.dict(sys.modules, {"user_profile.preferences": stub}):
-            sys.modules.pop("agent.agent_loop", None)
-            from agent import agent_loop
-            profile = apply_feedback(new_profile(), movie(3, [SCIFI]), "liked")
-            profile = apply_feedback(profile, movie(4, [COMEDY]), "not_interested")
-            candidates = [movie(1, [COMEDY]), asdict(movie(3, [SCIFI])), movie(4, [COMEDY]), asdict(movie(5, [SCIFI]))]
-            with patch.object(agent_loop, "load_profile", return_value=profile):
-                kept = agent_loop.drop_reacted(candidates)  # accepts Movie objects and dicts
-            self.assertEqual([m.tmdb_id if isinstance(m, Movie) else m["tmdb_id"] for m in kept], [1, 5])
-            with patch.object(agent_loop, "load_profile", return_value=new_profile()):
-                self.assertEqual(len(agent_loop.drop_reacted(candidates)), 4)
-            with self.assertRaises(ValueError):
-                agent_loop.run("   ")
-        sys.modules.pop("agent.agent_loop", None)
 
 
 if __name__ == "__main__":

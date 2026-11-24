@@ -19,6 +19,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "local" / "media.sqlite3"
 PAGE_SIZE = 20
 SQLITE_TIMEOUT_SECONDS = 5.0
+SCHEMA_VERSION = 3
 
 
 @contextmanager
@@ -30,11 +31,14 @@ def _connect(db_path: str | Path):
     with closing(sqlite3.connect(path, timeout=SQLITE_TIMEOUT_SECONDS)) as connection:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
-        with connection:
-            # Concurrent old-cache opens previously raced schema changes and failed with lock errors.
-            # Reserve the writer first so other openers wait, then inspect the committed schema.
-            connection.execute("BEGIN IMMEDIATE")
-            _migrate(connection)
+        if connection.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+            with connection:
+                # Migration writes need a reservation; ordinary upgraded-cache reads do not.
+                connection.execute("BEGIN IMMEDIATE")
+                # Another opener may have completed the migration while this one waited.
+                if connection.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+                    _migrate(connection)
+                    connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         with connection:
             yield connection
 
@@ -69,8 +73,12 @@ def _migrate(connection: sqlite3.Connection) -> None:
                 ON movie_genres (genre_id, tmdb_id)
     """)
     # Each ALTER runs only if its column is missing, preserving existing databases.
-    # These checks still run on every connection; upgraded databases are not altered again.
+    # Versionless caches can already contain some columns from earlier releases.
     columns = {row[1] for row in connection.execute("PRAGMA table_info(movies)")}
+    # Remove the abandoned skip flag from caches opened by the earlier design.
+    if "skip" in columns:
+        connection.execute("ALTER TABLE movies DROP COLUMN skip")
+    connection.execute("DROP TABLE IF EXISTS movie_skip_reasons")
     if "popularity" not in columns:
         connection.execute("ALTER TABLE movies ADD COLUMN popularity REAL")
     if "keywords_known" not in columns:
@@ -224,6 +232,7 @@ def get_local_movie(db_path: str | Path, tmdb_id: int) -> Movie | None:
 
 def query_local_movies(
     db_path: str | Path, filters: MovieFilters, title: str | None = None, page: int = 1,
+    *, exclude_ids: Iterable[int] = (),
 ) -> MoviePage:
     """Retrieve 20 eligible movies per page, ordered by TMDB ID.
 
@@ -231,22 +240,27 @@ def query_local_movies(
     SQL narrows candidates first. Shared checks run before eligible pagination,
     so malformed or incomplete metadata cannot leave gaps between result pages.
     """
-    return _query_movies(db_path, filters, title, page, allow_missing=False)
+    return _query_movies(db_path, filters, title, page, allow_missing=False, exclude_ids=exclude_ids)
 
 
-def query_local_candidates(db_path: str | Path, filters: MovieFilters, page: int = 1) -> MoviePage:
+def query_local_candidates(db_path: str | Path, filters: MovieFilters, page: int = 1,
+                           *, exclude_ids: Iterable[int] = ()) -> MoviePage:
     """Include unknown required metadata for enrichment, rejecting known mismatches.
 
     These are candidates, not verified results. Always apply filter_movies after
     enrichment. Capture pages before refreshing metadata to keep offsets stable.
     """
-    return _query_movies(db_path, filters, None, page, allow_missing=True)
+    return _query_movies(db_path, filters, None, page, allow_missing=True, exclude_ids=exclude_ids)
 
 
-def _query_movies(db_path, filters, title, page, *, allow_missing):
+def _query_movies(db_path, filters, title, page, *, allow_missing, exclude_ids):
     if type(page) is not int or page < 1:
         raise ValueError("page must be a positive integer")
     conditions, params = [], []
+    excluded = sorted(set(exclude_ids))
+    if excluded:
+        conditions.append(f"m.tmdb_id NOT IN ({','.join('?' for _ in excluded)})")
+        params.extend(excluded)
     if title is not None:
         if not isinstance(title, str) or not title.strip():
             raise ValueError("title must be a nonempty string")

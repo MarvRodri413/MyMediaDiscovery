@@ -9,13 +9,7 @@ from dataclasses import asdict
 from agent.errors import AgentError
 from user_profile.preferences import required_movie_fields, run_preference_menu
 from recommendation_ranking.learned_profile_ranking import rank_movies
-from user_profile.profile_reader import load_profile, movie_field, seen_ids
-
-
-#drop movies the user already liked, disliked, or marked not interested
-def drop_reacted(movies):
-    reacted = seen_ids(load_profile())
-    return [movie for movie in movies if movie_field(movie, "tmdb_id") not in reacted]
+from user_profile.profile_reader import ProfileReadError, load_profile, new_profile, seen_ids
 
 
 #get filters from the model, then find movies with them
@@ -26,29 +20,36 @@ def run(user_request):
     from agent.request_context import build_request_context
     from agent.agent_retrieval import find_movies
     from recommendation_ranking.rank_media_for_profile import DEFAULT_RESULT_COUNT, select_recommendations
+    from media_data_sources.movie_source import movie_exclusions
 
-    context = build_request_context(user_request)
-    filters = context.hard_filters
-    print("Filters:", filters)
-    if not required_movie_fields(context.saved_preferences):
-        # No explicit settings: rank by rating quality plus any like/dislike history,
-        # and skip movies already reacted to, instead of showing local database order.
-        movies = find_movies(filters)
+    try:
         profile = load_profile()
-        if not seen_ids(profile):  
-            #no reactions yet: keep retrieval order, as scoring.md documents
-            return movies[:DEFAULT_RESULT_COUNT]
-        return rank_movies(movies, profile, top_n=DEFAULT_RESULT_COUNT, include_scores=False)
+    except ProfileReadError as error:
+        print(f"Warning: {error}. Continuing without learned preferences or saved dislike exclusions.")
+        profile = new_profile()
 
-    from agent.recommendation_policy import score_retrieved_movies
+    with movie_exclusions(profile["disliked_ids"]):
+        context = build_request_context(user_request)
+        filters = context.hard_filters
+        print("Filters:", filters)
+        if not required_movie_fields(context.saved_preferences):
+            # No explicit settings: rank by rating quality plus any like/dislike history,
+            # Disliked movies have already been excluded by the data layer.
+            movies = find_movies(filters)
+            if not seen_ids(profile):
+                #no reactions yet: keep retrieval order, as scoring.md documents
+                return movies[:DEFAULT_RESULT_COUNT]
+            return rank_movies(movies, profile, top_n=DEFAULT_RESULT_COUNT, include_scores=False)
 
-    movies = drop_reacted(find_movies(filters, preferences=context.saved_preferences))
-    scored = score_retrieved_movies(movies, filters, context.saved_preferences)
-    selected = select_recommendations(scored)
-    print("Using saved preferences to rank eligible movies.")
-    if any(movie.coverage < 1 for movie in selected):
-        print("Warning: Some recommendations lack preference metadata; ranking uses the available evidence.")
-    return [asdict(movie.movie) for movie in selected]
+        from agent.recommendation_policy import score_retrieved_movies
+
+        movies = find_movies(filters, preferences=context.saved_preferences)
+        scored = score_retrieved_movies(movies, filters, context.saved_preferences)
+        selected = select_recommendations(scored)
+        print("Using saved preferences to rank eligible movies.")
+        if any(movie.coverage < 1 for movie in selected):
+            print("Warning: Some recommendations lack preference metadata; ranking uses the available evidence.")
+        return [asdict(movie.movie) for movie in selected]
 
 
 def build_parser():

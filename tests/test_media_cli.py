@@ -39,6 +39,16 @@ class MediaCLITests(unittest.TestCase):
             status = main(args)
         return status, json.loads(output.getvalue())
 
+    def test_invalid_runtime_input_returns_an_input_error(self):
+        for runtime in (float("nan"), float("inf"), True, "90", 90.5, 0, -1):
+            with self.subTest(runtime=runtime):
+                movie = {"tmdb_id": 1, "title": "Example", "adult": False,
+                         "runtime_minutes": runtime}
+                status, result = self.invoke(["filter", "--input", "-"], json.dumps(movie))
+                self.assertEqual(status, 2)
+                self.assertFalse(result["ok"])
+                self.assertIn("runtime_minutes", result["error"]["message"])
+
     def test_remote_search_caches_only_when_requested(self):
         page = MoviePage([self.movie], source="tmdb", applied_filters=MovieFilters())
         with patch("agent_tools.media.TMDBClient") as constructor:

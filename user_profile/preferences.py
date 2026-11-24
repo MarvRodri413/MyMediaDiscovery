@@ -1,8 +1,7 @@
 """Explicit local settings, separate from request filters and inferred memory.
 
 These settings guide candidate enrichment and ranking, never hard eligibility.
-JSON affinity maps use decimal ID strings. Theme entries retain a resolved name
-and a nullable value, so existing selections can be edited without a service.
+The four optional sliders can be edited offline.
 """
 
 import errno
@@ -14,12 +13,10 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from media_data_sources.movie_genres import SUPPORTED_MOVIE_GENRES
-
-
 DEFAULT_PREFERENCES_PATH = Path(__file__).resolve().parents[1] / "data/local/preferences.json"
+SCHEMA_VERSION = 2
 SLIDERS = {
-    "release_freshness": ("Release freshness", "older releases", "very recent releases"),
+    "release_freshness": ("Freshness importance", "freshness has little influence", "prioritize recent releases"),
     "runtime_preference": ("Runtime", "shorter movies", "longer movies"),
     "rating_importance": ("Rating importance", "ratings have little influence", "prioritize reliable high ratings"),
     "popularity_preference": ("Popularity", "lesser-known movies", "mainstream movies"),
@@ -36,8 +33,7 @@ class PreferenceConflictError(PreferencesError):
 
 def default_preferences() -> dict:
     """Return independent all-unset settings; never import a sample profile."""
-    return {"schema_version": 1, **dict.fromkeys(SLIDERS),
-            "genre_affinities": {}, "theme_affinities": {}}
+    return {"schema_version": SCHEMA_VERSION, **dict.fromkeys(SLIDERS)}
 
 
 def required_movie_fields(settings: dict) -> set[str]:
@@ -51,10 +47,6 @@ def required_movie_fields(settings: dict) -> set[str]:
     ):
         if settings[preference] is not None:
             fields.update(metadata)
-    if any(value is not None for value in settings["genre_affinities"].values()):
-        fields.add("genre_ids")
-    if any(entry["value"] is not None for entry in settings["theme_affinities"].values()):
-        fields.add("keyword_ids")
     return fields
 
 
@@ -63,35 +55,14 @@ def _validate_value(value) -> None:
         raise PreferencesError("Preference values must be null or integers from 1 to 10")
 
 
-def _validate_id(key) -> int:
-    if not isinstance(key, str) or not key.isascii() or not key.isdecimal() or key.startswith("0"):
-        raise PreferencesError("Affinity keys must be positive decimal ID strings")
-    return int(key)
-
-
 def validate_preferences(settings: dict) -> None:
-    """Validate the complete version-1 file without changing its contents."""
+    """Validate the complete version-2 file without changing its contents."""
     if not isinstance(settings, dict) or settings.keys() != default_preferences().keys():
-        raise PreferencesError("Settings must contain exactly the version-1 preference fields")
-    if type(settings["schema_version"]) is not int or settings["schema_version"] != 1:
-        raise PreferencesError("Unsupported preference schema_version; expected 1")
+        raise PreferencesError("Settings must contain exactly the version-2 preference fields")
+    if type(settings["schema_version"]) is not int or settings["schema_version"] != SCHEMA_VERSION:
+        raise PreferencesError("Unsupported preference schema_version; expected 2")
     for field in SLIDERS:
         _validate_value(settings[field])
-    for field in ("genre_affinities", "theme_affinities"):
-        if not isinstance(settings[field], dict):
-            raise PreferencesError(f"{field} must be an object keyed by IDs")
-        for key, entry in settings[field].items():
-            item_id = _validate_id(key)
-            if field == "genre_affinities":
-                if item_id not in SUPPORTED_MOVIE_GENRES:
-                    raise PreferencesError("Genre affinities must use supported TMDB genre IDs")
-                _validate_value(entry)
-            else:
-                if not isinstance(entry, dict) or entry.keys() != {"name", "value"}:
-                    raise PreferencesError("Theme entries must contain a resolved name and value")
-                if not isinstance(entry["name"], str) or not entry["name"].strip():
-                    raise PreferencesError("Theme names must be nonempty strings")
-                _validate_value(entry["value"])
 
 
 def _read_bytes(path: Path) -> bytes | None:
@@ -116,6 +87,11 @@ def load_preferences_with_revision(path=DEFAULT_PREFERENCES_PATH) -> tuple[dict,
         settings = json.loads(payload)
     except (json.JSONDecodeError, UnicodeError) as error:
         raise PreferencesError("Preferences contain invalid JSON; repair the file before editing. It was not changed.") from error
+    if isinstance(settings, dict) and type(settings.get("schema_version")) is int and settings["schema_version"] == 1:
+        # Retire the two removed settings without rewriting files during reads.
+        settings = {key: value for key, value in settings.items()
+                    if key not in ("genre_affinities", "theme_affinities")}
+        settings["schema_version"] = SCHEMA_VERSION
     validate_preferences(settings)
     return settings, _revision(payload)
 
@@ -211,75 +187,6 @@ def _read_value(label: str, low: str, high: str, current):
         print("Enter an integer from 1 to 10, clear, or Enter.")
 
 
-def _edit_genre(settings: dict) -> None:
-    affinities = settings["genre_affinities"]
-    for genre_id, name in SUPPORTED_MOVIE_GENRES.items():
-        print(f"{genre_id}: {name} = {_display(affinities.get(str(genre_id)))}")
-    choice = input("Genre ID, or Enter to go back: ").strip()
-    if not choice:
-        return
-    if choice not in {str(item) for item in SUPPORTED_MOVIE_GENRES}:
-        print("Choose a genre ID from the catalog above.")
-        return
-    value = _read_value(SUPPORTED_MOVIE_GENRES[int(choice)], "dislike", "strongly enjoy", affinities.get(choice))
-    if value is None:
-        affinities.pop(choice, None)
-    else:
-        affinities[choice] = value
-
-
-def _search_themes(query: str) -> list[dict]:
-    # Import remote dependencies only after an explicit search, not for offline edits.
-    from agent_tools.native_tools import search_keywords
-    from media_data_sources.tmdb_api_client import TMDBError
-
-    try:
-        result = search_keywords(query)
-    except (TMDBError, OSError):
-        print("Theme search failed. Check TMDB credentials/connectivity and retry; settings were not changed.")
-        return []
-    if result["has_more"]:
-        print("Showing the first page of matches; use a more specific search if needed.")
-    return result["keywords"]
-
-
-def _edit_theme(settings: dict) -> None:
-    affinities = settings["theme_affinities"]
-    for keyword_id, entry in affinities.items():
-        print(f"{keyword_id}: {entry['name']} = {_display(entry['value'])}")
-    choice = input("Existing theme ID, search to add a theme, or Enter to go back: ").strip().lower()
-    if not choice:
-        return
-    if choice == "search":
-        query = input("Theme to look up on TMDB (Enter to cancel): ").strip()
-        if not query:
-            return
-        matches = _search_themes(query)
-        if not matches:
-            print("No themes selected. Existing settings were kept.")
-            return
-        for index, match in enumerate(matches, 1):
-            print(f"{index}: {match['name']} (TMDB {match['id']})")
-        selected = input("Match number, or Enter to cancel: ").strip()
-        if selected not in {str(index) for index in range(1, len(matches) + 1)}:
-            if selected:
-                print("Choose a displayed match number; no theme was selected.")
-            return
-        match = matches[int(selected) - 1]
-        choice, name = str(match["id"]), match["name"]
-    elif choice in affinities:
-        name = affinities[choice]["name"]
-    else:
-        print("Choose an existing theme ID or search for a resolved TMDB keyword.")
-        return
-    current = affinities.get(choice, {}).get("value")
-    value = _read_value(name, "dislike", "strongly enjoy", current)
-    if value is None:
-        affinities.pop(choice, None)
-    else:
-        affinities[choice] = {"name": name, "value": value}
-
-
 def run_preference_menu(path=DEFAULT_PREFERENCES_PATH) -> None:
     """Edit a private working copy; save/cancel exits without recommending movies."""
     settings, revision = load_preferences_with_revision(path)
@@ -288,22 +195,12 @@ def run_preference_menu(path=DEFAULT_PREFERENCES_PATH) -> None:
         while True:
             for index, (field, (label, low, high)) in enumerate(SLIDERS.items(), 1):
                 print(f"{index}. {label}: {_display(settings[field])} (1 = {low}; 10 = {high})")
-            print("5. Genre affinities (1 = dislike; 10 = strongly enjoy): "
-                  + (", ".join(f"{SUPPORTED_MOVIE_GENRES[int(key)]}={_display(value)}"
-                               for key, value in settings["genre_affinities"].items()) or "No preference"))
-            print("6. Theme affinities (1 = dislike; 10 = strongly enjoy): "
-                  + (", ".join(f"{entry['name']}={_display(entry['value'])}"
-                               for entry in settings["theme_affinities"].values()) or "No preference"))
-            print("7. Reset all | s. Save and exit | c. Cancel")
+            print("5. Reset all | s. Save and exit | c. Cancel")
             choice = input("Setting: ").strip().lower()
             if choice in ("1", "2", "3", "4"):
                 field = list(SLIDERS)[int(choice) - 1]
                 settings[field] = _read_value(*SLIDERS[field], settings[field])
             elif choice == "5":
-                _edit_genre(settings)
-            elif choice == "6":
-                _edit_theme(settings)
-            elif choice == "7":
                 settings = default_preferences()
             elif choice == "s":
                 break
@@ -311,7 +208,7 @@ def run_preference_menu(path=DEFAULT_PREFERENCES_PATH) -> None:
                 print("Cancelled. Saved preferences were not changed.")
                 return
             else:
-                print("Choose 1-7, s, or c.")
+                print("Choose 1-5, s, or c.")
     except (EOFError, KeyboardInterrupt):
         print("\nCancelled. Saved preferences were not changed.")
         return

@@ -309,6 +309,16 @@ class NativeToolTests(unittest.TestCase):
             for handler in handlers.values():
                 handler.assert_not_called()
 
+    def test_filter_rejects_invalid_runtime_at_both_input_interfaces(self):
+        for runtime in (float("nan"), float("inf"), True, "90", 90.5, 0, -1):
+            movie = {"tmdb_id": 1, "title": "Example", "adult": False,
+                     "runtime_minutes": runtime}
+            with self.subTest(runtime=runtime):
+                with self.assertRaises((ValidationError, ValueError)):
+                    native_tools.execute_tool("filter_movies", {"movies": [movie]})
+                with self.assertRaisesRegex(ValueError, "runtime_minutes"):
+                    native_tools.filter_movies([movie])
+
     def test_executor_rejects_reversed_date_bounds_before_data_access(self):
         with patch.object(native_tools, "_remote") as remote, patch.object(
             native_tools, "_query_local_movies"

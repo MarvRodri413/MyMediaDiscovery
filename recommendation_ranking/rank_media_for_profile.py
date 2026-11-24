@@ -12,7 +12,7 @@ from datetime import date
 from math import isfinite
 
 from media_data_sources.media_filtering_rules import filter_movies
-from models import Movie, MovieFilters, RejectedMovie
+from models import Movie, MovieFilters, RejectedMovie, is_valid_runtime_minutes
 from user_profile.preferences import validate_preferences
 
 FRESHNESS_YEARS = 30
@@ -67,8 +67,8 @@ def _target_score(feature, value):
 def _components(movie, settings, today):
     components = {}
 
-    def add(name, feature, evidence, valid_fields, *, weight=1, directional=True, preference=None):
-        value = settings[name] if preference is None else preference
+    def add(name, feature, evidence, valid_fields, *, weight=1, directional=True):
+        value = settings[name]
         components[name] = {
             "preference": deepcopy(value), "weight": weight,
             "score": _target_score(feature, value) if directional else feature,
@@ -83,10 +83,11 @@ def _components(movie, settings, today):
         except (TypeError, ValueError):
             valid = False
         feature = max(0, 1 - (today - released).days / (FRESHNESS_YEARS * 365.25)) if valid else None
-        add("release_freshness", feature, {"release_date": movie.release_date}, {"release_date": valid})
+        add("release_freshness", feature, {"release_date": movie.release_date}, {"release_date": valid},
+            weight=settings["release_freshness"] / 10, directional=False)
 
     if settings["runtime_preference"] is not None:
-        valid = type(movie.runtime_minutes) is int and movie.runtime_minutes > 0
+        valid = is_valid_runtime_minutes(movie.runtime_minutes)
         if valid:
             minutes = min(LONG_RUNTIME, max(SHORT_RUNTIME, movie.runtime_minutes))
             feature = (minutes - SHORT_RUNTIME) / (LONG_RUNTIME - SHORT_RUNTIME)
@@ -109,19 +110,6 @@ def _components(movie, settings, today):
             {"vote_average": average is not None, "vote_count": valid_count},
             weight=settings["rating_importance"] / 10, directional=False)
 
-    for name, field in (("genre_affinities", "genre_ids"), ("theme_affinities", "keyword_ids")):
-        values = {key: (entry["value"] if name == "theme_affinities" else entry)
-                  for key, entry in settings[name].items()}
-        active = {key: value for key, value in values.items() if value is not None}
-        if not active:
-            continue
-        tags = getattr(movie, field)
-        known = isinstance(tags, list) and all(type(tag) is int and tag > 0 for tag in tags)
-        # Absence is neutral evidence, especially for incompletely tagged themes;
-        # only actual tag matches add a like/dislike contribution.
-        feature = (0.5 + 0.5 * sum((value - 5.5) / 4.5 for key, value in active.items()
-                                  if int(key) in tags) / len(active)) if known else None
-        add(name, feature, {field: tags}, {field: known}, directional=False, preference=active)
     return components
 
 
