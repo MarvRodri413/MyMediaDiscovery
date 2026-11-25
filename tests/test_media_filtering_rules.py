@@ -153,6 +153,16 @@ class MediaFilteringTests(unittest.TestCase):
         )
         self.assertEqual(result.rejected_movies[0].reasons, ["missing_runtime"])
 
+    def test_invalid_runtime_cannot_bypass_a_hard_limit(self):
+        for runtime in (float("nan"), float("inf"), True, "90", 90.5):
+            with self.subTest(runtime=runtime):
+                result = filter_movies(
+                    [replace(self.movie, runtime_minutes=runtime)],
+                    MovieFilters(max_runtime_minutes=100),
+                )
+                self.assertEqual(result.eligible_movies, [])
+                self.assertEqual(result.rejected_movies[0].reasons, ["missing_runtime"])
+
     def test_invalid_constraints_are_rejected_at_construction(self):
         invalid = [
             {"genre_match": "both"}, {"include_genre_ids": [True]},

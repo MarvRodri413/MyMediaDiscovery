@@ -155,6 +155,18 @@ class KeywordPersistenceTests(unittest.TestCase):
                 connection.execute("SELECT 1")
         self.assertEqual(store.get_local_movie_keywords(self.path, 1), [2383])
 
+    def test_initialized_cache_reads_do_not_require_a_write_lock(self):
+        store.upsert_movies(self.path, [self.movie])
+        with closing(sqlite3.connect(self.path)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            writer.execute("UPDATE movies SET title = 'Uncommitted' WHERE tmdb_id = 1")
+            with patch.object(store, "SQLITE_TIMEOUT_SECONDS", 0), \
+                    patch.object(store, "_migrate", side_effect=AssertionError("read must not migrate")):
+                self.assertEqual(store.get_local_movie(self.path, 1), self.movie)
+                self.assertEqual(store.query_local_movies(self.path, MovieFilters()).movies, [self.movie])
+            writer.rollback()
+        self.assertEqual(store.get_local_movie(self.path, 1), self.movie)
+
     def test_two_connections_serialize_migration_of_the_same_legacy_database(self):
         self.make_legacy_database()
         connect, migrate = sqlite3.connect, store._migrate

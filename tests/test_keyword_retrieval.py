@@ -1,6 +1,7 @@
 """Actual keyword tools/cache/retrieval with only HTTP and Ollama replaced."""
 
 import io
+import json
 import os
 import runpy
 import sqlite3
@@ -21,6 +22,7 @@ from media_data_sources.tmdb_api_client import TMDBError
 from models import Movie, MovieFilters
 from recommendation_ranking.rank_media_for_profile import score_candidates
 from user_profile import preferences
+from user_profile.profile_reader import new_profile
 
 
 def tool_response(name, arguments):
@@ -276,15 +278,15 @@ class KeywordRetrievalTests(unittest.TestCase):
         self.assertEqual([path for path, _ in self.calls], ["movie/1", "movie/1/keywords"])
         self.assertEqual(rows[0]["runtime_minutes"], 100)
 
-    def test_soft_theme_tags_include_known_empty_and_are_reused(self):
-        upsert_movies(self.db, [Movie(movie_id, "Cached", adult=False) for movie_id in (1, 2)])
+    def test_scalar_preferences_do_not_fetch_unused_keyword_metadata(self):
+        upsert_movies(self.db, [Movie(movie_id, "Cached", adult=False, runtime_minutes=100) for movie_id in (1, 2)])
         self.keywords = {1: [], 2: [2383]}
-        settings = {**preferences.default_preferences(), "theme_affinities": {"2383": {"name": "feminism", "value": 10}}}
+        settings = {**preferences.default_preferences(), "runtime_preference": 8}
         for _ in range(2):
             rows = agent_retrieval.find_movies({}, want=1, preferences=settings)
-            self.assertEqual([row["keyword_ids"] for row in rows], [[], [2383]])
-        self.assertEqual(self.keyword_calls(), ["movie/1/keywords", "movie/2/keywords"])
-        self.assertEqual(len(self.calls), 2)
+            self.assertEqual([row["keyword_ids"] for row in rows], [None, None])
+        self.assertEqual(self.keyword_calls(), [])
+        self.assertEqual(len(self.calls), 0)
         self.assertEqual(self.http.close.call_count, self.session_factory.call_count)
 
     def test_pool_snapshots_pages_before_enrichment_changes_eligibility(self):
@@ -300,12 +302,11 @@ class KeywordRetrievalTests(unittest.TestCase):
     def test_detail_and_keyword_budgets_are_shared_across_fetch_and_final_pass(self):
         upsert_movies(self.db, [Movie(movie_id, "Incomplete", adult=False) for movie_id in range(1, 6)])
         self.pages = {1: []}
-        settings = {**preferences.default_preferences(), "popularity_preference": 10,
-                    "theme_affinities": {"2383": {"name": "feminism", "value": 10}}}
+        settings = {**preferences.default_preferences(), "popularity_preference": 10}
         with patch.object(agent_retrieval, "MAX_DETAIL_REQUESTS", 2), \
                 patch.object(agent_retrieval, "MAX_KEYWORD_REQUESTS", 1), redirect_stdout(io.StringIO()) as output:
-            rows = agent_retrieval.find_movies({}, preferences=settings)
-        self.assertEqual(len(rows), 5)
+            rows = agent_retrieval.find_movies({"exclude_keyword_ids": [999]}, preferences=settings)
+        self.assertEqual(len(rows), 1)
         self.assertEqual([path for path, _ in self.calls if path.startswith("movie/") and not path.endswith("keywords")],
                          ["movie/1", "movie/2"])
         self.assertEqual(self.keyword_calls(), ["movie/1/keywords"])
@@ -461,15 +462,21 @@ class KeywordRetrievalTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), before)
         self.session_factory.assert_not_called()
 
-    def test_agent_theme_affinity_promotes_matches_without_excluding_absent_tags(self):
+    def test_agent_ignores_retired_preferences_in_legacy_settings(self):
         upsert_movies(self.db, [Movie(movie_id, f"Cached {movie_id}", adult=False,
                                      keyword_ids=[2383] if movie_id == 10 else []) for movie_id in range(1, 11)])
-        preferences.save_preferences(self.db.parent / "preferences.json", {
-            **preferences.default_preferences(), "theme_affinities": {"2383": {"name": "feminism", "value": 10}},
-        })
-        with patch.object(agent_filters, "get_filters_from_model", return_value={}) as interpret, redirect_stdout(io.StringIO()):
+        path = self.db.parent / "preferences.json"
+        path.write_text(json.dumps({
+            **preferences.default_preferences(), "schema_version": 1,
+            "genre_affinities": {"27": 10},
+            "theme_affinities": {"2383": {"name": "feminism", "value": 10}},
+        }))
+        before = path.read_bytes()
+        with patch.object(agent_filters, "get_filters_from_model", return_value={}) as interpret, \
+                patch.object(agent_loop, "load_profile", return_value=new_profile()), redirect_stdout(io.StringIO()):
             rows = agent_loop.run("recommend movies")
-        self.assertEqual([row["tmdb_id"] for row in rows], [10, 1, 2, 3, 4])
+        self.assertEqual([row["tmdb_id"] for row in rows], [1, 2, 3, 4, 5])
+        self.assertEqual(path.read_bytes(), before)
         interpret.assert_called_once_with("recommend movies")
         self.session_factory.assert_not_called()
 

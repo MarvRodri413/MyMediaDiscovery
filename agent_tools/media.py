@@ -16,8 +16,9 @@ from media_data_sources.local_movie_store import (
 )
 from media_data_sources.media_filtering_rules import filter_movies
 from media_data_sources.movie_genres import SUPPORTED_MOVIE_GENRES
+from media_data_sources.movie_source import movie_client, exclude_skipped
 from media_data_sources.tmdb_api_client import TMDBClient, TMDBError
-from models import Movie, MovieFilters, MoviePage
+from models import Movie, MovieFilters, MoviePage, is_valid_runtime_minutes
 
 
 class _Parser(argparse.ArgumentParser):
@@ -102,6 +103,9 @@ def _read_movies(input_path: str) -> list[Movie]:
         fields = dict(item)
         if fields.pop("media_type", "movie") != "movie":
             raise ValueError("Only movies are supported")
+        runtime = fields.get("runtime_minutes")
+        if runtime is not None and not is_valid_runtime_minutes(runtime):
+            raise ValueError("runtime_minutes must be a positive integer or null")
         movies.append(Movie(**fields))
     return movies
 
@@ -119,8 +123,7 @@ def _execute(args):
         return get_local_movie(args.db, args.tmdb_id)
 
     parent = None
-    client = TMDBClient()
-    try:
+    with movie_client(TMDBClient) as client:
         if args.command == "keyword-search":
             result = client.search_keywords(args.query, page=args.page)
         elif args.command == "keywords":
@@ -135,8 +138,7 @@ def _execute(args):
             result = client.get_movie_details(args.tmdb_id)
         else:
             result = client.get_seed_recommendations(args.tmdb_id, page=args.page)
-    finally:
-        client.close()
+    result = exclude_skipped(result)
     if getattr(args, "cache", False):
         if args.command == "keywords":
             if parent is not None:

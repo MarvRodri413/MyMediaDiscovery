@@ -35,6 +35,11 @@ LIKED_RATING = 4.0
 METHODS = ("ranker", "popularity", "random")
 
 
+def _validate_k(k):
+    if type(k) is not int or k < 1:
+        raise ValueError("k must be a positive integer")
+
+
 def split_by_time(ratings, train_fraction=0.8):
     """Return (train, test): ratings at or before the global cutoff time vs after it."""
     if not 0 < train_fraction < 1:
@@ -49,6 +54,7 @@ def split_by_time(ratings, train_fraction=0.8):
 
 def metrics_at_k(ranked_ids, relevant_ids, k):
     """precision, recall, ndcg, and hit rate for the top k of a ranked ID list."""
+    _validate_k(k)
     relevant = set(relevant_ids)
     top = ranked_ids[:k]
     hits = [1 if movie_id in relevant else 0 for movie_id in top]
@@ -73,6 +79,7 @@ def _train_item_stats(train):
 def evaluate(dataset_dir=DEFAULT_DATASET_DIR, k=10, negatives=99, min_train=20,
              train_fraction=0.8, seed=0, max_users=None):
     """Run the evaluation and return averaged metrics for each method plus the settings used."""
+    _validate_k(k)
     catalog = build_movie_catalog(load_movies(dataset_dir), load_movie_links(dataset_dir))
     mapped = catalog["movies"]
     ratings = [r for r in load_ratings(dataset_dir) if r["movielens_id"] in mapped]

@@ -36,8 +36,7 @@ class RequestContextTests(unittest.TestCase):
 
     def test_hard_requirements_and_conflicting_soft_settings_stay_separate(self):
         saved = {**preferences.default_preferences(), "runtime_preference": 10,
-                 "release_freshness": 1, "genre_affinities": {"27": 1},
-                 "theme_affinities": {"2383": {"name": "feminism", "value": 10}}}
+                 "release_freshness": 1}
         preferences.save_preferences(self.path, saved)
         before = self.path.read_bytes()
         hard = {"include_genre_ids": [27], "max_runtime_minutes": 120,
@@ -47,7 +46,7 @@ class RequestContextTests(unittest.TestCase):
         self.assertEqual(context.hard_filters, hard)
         self.assertEqual(context.saved_preferences, saved)
         self.assertNotIn("include_keyword_ids", context.hard_filters)
-        context.saved_preferences["genre_affinities"]["27"] = 10
+        context.saved_preferences["runtime_preference"] = 1
         self.assertEqual(self.path.read_bytes(), before)
 
     def test_context_building_does_not_fetch_or_cache_candidates(self):
@@ -90,7 +89,7 @@ class RequestContextTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), malformed)
 
     def test_run_keeps_hard_filters_separate_and_does_not_save_preferences(self):
-        saved = {**preferences.default_preferences(), "genre_affinities": {"27": 1}}
+        saved = {**preferences.default_preferences(), "runtime_preference": 8}
         preferences.save_preferences(self.path, saved)
         before = self.path.read_bytes()
         hard = {"include_genre_ids": [27], "max_runtime_minutes": 120}

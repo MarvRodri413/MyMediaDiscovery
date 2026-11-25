@@ -14,6 +14,11 @@ from typing import Literal
 from media_data_sources.movie_genres import validate_genre_ids
 
 
+def is_valid_runtime_minutes(value) -> bool:
+    """A known runtime is a positive integer; None represents missing metadata."""
+    return type(value) is int and value > 0
+
+
 def validate_movie_keyword_ids(keyword_ids: list[int] | None) -> None:
     """Validate movie metadata without rejecting duplicate IDs or known-empty tags."""
     if keyword_ids is not None and (

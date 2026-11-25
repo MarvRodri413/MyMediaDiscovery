@@ -42,7 +42,7 @@ weights. Popularity is now retained in movie records and existing caches migrate
 automatically without losing data.
 
 See [the scoring contract](docs/scoring.md) for API usage, fixed slider mappings,
-rating confidence, tag semantics, and the conservative missing-evidence policy.
+rating confidence and the conservative missing-evidence policy.
 `select_recommendations(result, count=5)` returns scored records with their explanations.
 The main loop returns ordinary movie dictionaries, preserving compatibility with
 the data tools. Expansion seeks ten eligible candidates or complete scoring evidence
@@ -58,20 +58,21 @@ python -m agent.agent_loop -p
 python -m agent.agent_loop --preferences
 ```
 
-The menu edits release freshness, runtime, rating importance, popularity, and
-per-genre/per-theme affinities on a 1–10 scale. Every value starts at **No preference**
-(`null`), including missing genre/theme entries. The menu shows each scale's
+The menu edits freshness importance, runtime, rating importance, and popularity
+on a 1–10 scale. Every value starts at **No preference** (`null`). The menu shows each scale's
 direction: freshness means release recency; low rating importance means ratings
 have little influence. It does not mean preferring poorly rated movies.
 
-Enter `clear` to unset an individual value, `7` to reset all, `s` to save and exit,
+Enter `clear` to unset an individual value, `5` to reset all, `s` to save and exit,
 or `c` to cancel. Changes are saved only on `s`; cancelling or interrupting during
 editing leaves the saved file untouched. If a save is interrupted, the message
 reports whether it completed or may have completed; reload before editing again.
 Neither save nor cancel starts a recommendation request.
 Settings live in the Git-ignored per-device `data/local/preferences.json`.
 Malformed settings produce an error without overwriting the file. Saving validates
-the complete version-1 schema and atomically replaces the previous file.
+the complete version-2 schema and atomically replaces the previous file.
+Version-1 files are read without rewriting them: the four sliders are retained
+and the removed genre/topic preferences are discarded. The next save writes version 2.
 Multiple menus may remain open, but a stale save is rejected even for edits to
 different fields. Reload and reapply the edits; settings are not merged automatically.
 The revision check and replacement share a short, nonblocking cross-process lock.
@@ -85,11 +86,7 @@ Python callers editing an existing file must use the revision from
 `save_preferences(path, settings, expected_revision=revision)`.
 Omitting the revision permits creation only, and cannot overwrite an existing file.
 
-Ordinary edits and saved theme edits work offline without Ollama. Adding a new
-theme uses an explicit TMDB keyword search and requires selecting a returned
-match; it needs TMDB credentials/connectivity. The selected keyword's ID and name
-are retained locally for future offline editing. Genre IDs come from the checked-in
-catalog. An affinity of 1 is a soft dislike, never an exclusion filter.
+All preference edits work offline without Ollama or TMDB.
 
 These are manual settings, separate from the teammate's sample `user_prefs.json`
 and future conversation-based memory. Movie requests do not rewrite them. The

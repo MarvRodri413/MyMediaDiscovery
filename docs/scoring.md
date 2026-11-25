@@ -103,37 +103,33 @@ score (None with no observed active evidence), components, coverage, and missing
 or unusable fields. The full settings snapshot is retained as result.preferences
 for explanation, including null values that identify inactive settings.
 
-Only non-null settings participate. All-unset settings, including null affinity
-entries, preserve eligible input order with no hidden default score. A low genre
-or theme affinity never excludes a movie. Hard constraints always take precedence.
+Only non-null settings participate. All-unset settings preserve eligible input
+order with no hidden default score. Hard constraints always take precedence.
 
 | Component | Feature in 0–1 | Slider and weight |
 | --- | --- | --- |
-| Freshness | `max(0, 1 - age_days / (30 * 365.25))` | 1 targets 30+ years old, 10 targets newly released; weight 1 |
+| Freshness | `max(0, 1 - age_days / (30 * 365.25))` | Newer releases always better; weight `release_freshness / 10` |
 | Runtime | `(clamp(minutes, 60, 180) - 60) / 120` | 1 targets <=60 minutes, 10 targets >=180; weight 1 |
 | Popularity | `p / (p + 100)` | 1 targets lesser-known, 10 targets mainstream; weight 1 |
 | Rating | `(votes * average + 100 * 6) / (votes + 100) / 10` | Higher quality always better; weight `rating_importance / 10` |
-| Genre | 0.5 plus half the mean signed affinity of matched configured genres | `signed = (value - 5.5) / 4.5`; weight 1 for the whole genre group |
-| Theme | Same tag-match calculation using actual keyword IDs | Weight 1 for the whole theme group |
 
-Directional utility is `1 - abs(feature - (slider - 1) / 9)`; intermediate slider
-values target intermediate feature values.
+Runtime and popularity use directional utility `1 - abs(feature - (slider - 1) / 9)`;
+intermediate slider values target intermediate feature values.
 Runtime clamps the positive integer length before division, so even very large
 integers use the long-runtime endpoint without overflow. Missing/invalid lengths
 retain their existing unavailable-component behavior.
 
-Rating importance controls influence, not a target rating: 1 never means preferring
-bad movies. With rating as the only
-active component, changing its weight changes neither the normalized mean nor order;
-importance affects tradeoffs with other components. The rating prior is a fixed
+Freshness and rating importance control influence, not a target age or rating:
+1 never means preferring older or poorly rated movies. Null means no preference;
+1 gives the component little influence and 10 gives it full weight. With either
+as the only active component, changing its weight changes neither the normalized
+mean nor order; importance affects tradeoffs with other components.
+The rating prior is a fixed
 quality-estimation policy (6/10 with 100 pseudo-votes), not fabricated public votes.
 At least one real vote is required; zero votes is a known absence of rating
 evidence, so that component stays unavailable instead of scoring an unrated film
 at the prior or treating its upstream 0 average as an actual bad rating.
 
-Known-empty/unmatched genre/theme tags are neutral (0.5), not an opposite preference.
-Unknown tags are missing evidence, never an automatic negative thematic judgment.
-Absent themes are weak evidence; keyword matching does not infer a film's stance.
 Future release dates, malformed dates, invalid/nonfinite numbers, and missing
 required scoring metadata yield unavailable components rather than invented values.
 Freshness uses release date only, never cache age or previously-seen status.
