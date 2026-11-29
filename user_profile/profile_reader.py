@@ -19,6 +19,10 @@ ID_LISTS = ("liked_ids", "disliked_ids", "not_interested_ids")
 WEIGHT_MAPS = ("genre_weights", "language_weights", "decade_weights")
 
 
+class ProfileReadError(ValueError):
+    """An existing learned profile could not be read or validated."""
+
+
 def clamp(value, low=-1.0, high=1.0):
     return max(low, min(high, value))
 
@@ -82,20 +86,20 @@ def validate_profile(profile):
 
 
 def seen_ids(profile):
-    """IDs the user already reacted to; these are never recommended again."""
+    """IDs with feedback, including likes that can still be recommended."""
     return set().union(*(profile[name] for name in ID_LISTS))
 
 
 def load_profile(path=DEFAULT_PROFILE_PATH):
     """Read a profile; a missing file gives an empty profile (a brand-new user)."""
     path = Path(path)
-    if not path.exists():
-        return new_profile()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as error:
-        raise ValueError(f"Profile file {path} is not valid JSON: {error}") from None
-    return validate_profile(data)
+        return validate_profile(data)
+    except FileNotFoundError:
+        return new_profile()
+    except (OSError, ValueError) as error:
+        raise ProfileReadError(f"Cannot read profile {path}: {error}") from None
 
 
 def save_profile(profile, path=DEFAULT_PROFILE_PATH):

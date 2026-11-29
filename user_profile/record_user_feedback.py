@@ -1,6 +1,6 @@
 """The feedback loop: "liked", "disliked", and "not interested" update the profile.
 
-Each reaction records the movie ID (so it is never recommended again) and nudges
+Each reaction records the movie ID (only dislikes exclude it) and nudges
 the genre/language/decade weights a small step. Reacting again to the same movie
 replaces the old reaction instead of stacking. Needs no network: with --id the
 movie metadata is read from the local SQLite cache.
@@ -10,6 +10,7 @@ movie metadata is read from the local SQLite cache.
 
 import argparse
 import json
+import sqlite3
 import sys
 
 from user_profile.profile_reader import (
@@ -86,7 +87,7 @@ def main(argv=None):
         if movie is None:
             raise ValueError(f"Movie {args.id} is not in the local cache; run the agent first so it gets saved")
         profile = record_feedback(movie, args.action, args.profile)
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, sqlite3.Error) as error:
         print(json.dumps({"ok": False, "error": str(error)}))
         return 1
     print(json.dumps({"ok": True, "data": profile}, indent=2))

@@ -16,6 +16,14 @@ class MediaFilteringTests(unittest.TestCase):
             original_language="en", vote_average=7.0, vote_count=100,
         )
 
+    def test_keyword_constraints_require_known_metadata(self):
+        movie = Movie(tmdb_id=1, title="Unknown keywords", adult=False)
+        for field in ("include_keyword_ids", "exclude_keyword_ids"):
+            with self.subTest(field=field):
+                result = filter_movies([movie], MovieFilters(**{field: [2383]}))
+                self.assertEqual(result.eligible_movies, [])
+                self.assertEqual(result.rejected_movies[0].reasons, ["missing_keywords"])
+
     def test_combined_constraints_allow_exact_boundaries(self):
         constraints = MovieFilters(
             include_genre_ids=[18, 35], genre_match="all",
@@ -144,6 +152,16 @@ class MediaFilteringTests(unittest.TestCase):
             [replace(self.movie, runtime_minutes=0)], MovieFilters(max_runtime_minutes=100),
         )
         self.assertEqual(result.rejected_movies[0].reasons, ["missing_runtime"])
+
+    def test_invalid_runtime_cannot_bypass_a_hard_limit(self):
+        for runtime in (float("nan"), float("inf"), True, "90", 90.5):
+            with self.subTest(runtime=runtime):
+                result = filter_movies(
+                    [replace(self.movie, runtime_minutes=runtime)],
+                    MovieFilters(max_runtime_minutes=100),
+                )
+                self.assertEqual(result.eligible_movies, [])
+                self.assertEqual(result.rejected_movies[0].reasons, ["missing_runtime"])
 
     def test_invalid_constraints_are_rejected_at_construction(self):
         invalid = [

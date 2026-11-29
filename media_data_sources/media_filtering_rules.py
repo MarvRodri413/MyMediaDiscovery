@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 from datetime import date
 
-from models import FilterResult, Movie, MovieFilters, RejectedMovie
+from models import FilterResult, Movie, MovieFilters, RejectedMovie, is_valid_runtime_minutes, validate_movie_keyword_ids
 
 
 def _parse_date(value: str, name: str) -> date:
@@ -34,6 +34,8 @@ def filter_movies(
     excluded_ids = set(exclude_ids) if exclude_ids is not None else set()
     included_genres = set(constraints.include_genre_ids)
     excluded_genres = set(constraints.exclude_genre_ids)
+    included_keywords = set(constraints.include_keyword_ids)
+    excluded_keywords = set(constraints.exclude_keyword_ids)
     start = (
         date.fromisoformat(constraints.release_date_from)
         if constraints.release_date_from else None
@@ -46,6 +48,8 @@ def filter_movies(
     result = FilterResult()
 
     for movie in movies:
+        # Movie records are mutable; recheck metadata before any eligibility or ID checks.
+        validate_movie_keyword_ids(movie.keyword_ids)
         if movie.tmdb_id in excluded_ids:
             result.rejected_movies.append(RejectedMovie(movie, ["excluded_id"]))
             continue
@@ -76,6 +80,22 @@ def filter_movies(
                 if genres & excluded_genres:
                     reasons.append("excluded_genre")
 
+        if included_keywords or excluded_keywords:
+            if movie.keyword_ids is None:
+                reasons.append("missing_keywords")
+            else:
+                keywords = set(movie.keyword_ids)
+                if included_keywords:
+                    matches = (
+                        bool(keywords & included_keywords)
+                        if constraints.keyword_match == "any"
+                        else included_keywords <= keywords
+                    )
+                    if not matches:
+                        reasons.append("keyword_mismatch")
+                if keywords & excluded_keywords:
+                    reasons.append("excluded_keyword")
+
         if start is not None or end is not None:
             if movie.release_date is None:
                 reasons.append("missing_release_date")
@@ -91,7 +111,7 @@ def filter_movies(
                         reasons.append("released_after_maximum")
 
         if constraints.max_runtime_minutes is not None:
-            if movie.runtime_minutes is None or movie.runtime_minutes <= 0:
+            if not is_valid_runtime_minutes(movie.runtime_minutes):
                 reasons.append("missing_runtime")
             elif movie.runtime_minutes > constraints.max_runtime_minutes:
                 reasons.append("runtime_exceeded")

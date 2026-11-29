@@ -75,18 +75,36 @@ def _read_csv(dataset_dir, name, required):
         missing = set(required) - set(reader.fieldnames or [])
         if missing:
             raise ValueError(f"{name} is missing columns: {sorted(missing)}")
-        return list(reader)
+        rows = []
+        for row in reader:
+            for field in required:
+                if row[field] is None:
+                    raise ValueError(f"{name} line {reader.line_num} is missing field {field}")
+                if not row[field].strip() and not (name == "links.csv" and field in ("tmdbId", "imdbId")):
+                    raise ValueError(f"{name} line {reader.line_num} has an empty field {field}")
+            rows.append(row)
+        return rows
+
+
+def _integer(value, filename, line, field, minimum=1):
+    try:
+        number = int(value)
+    except ValueError:
+        raise ValueError(f"{filename} line {line} has an invalid integer in {field}") from None
+    if number < minimum:
+        raise ValueError(f"{filename} line {line} requires {field} >= {minimum}")
+    return number
 
 
 def load_movies(dataset_dir=DEFAULT_DATASET_DIR):
     """Read movies.csv: movielens_id, title (year removed), raw_title, year, genres (MovieLens names)."""
     movies = []
-    for row in _read_csv(dataset_dir, "movies.csv", ("movieId", "title", "genres")):
+    for line, row in enumerate(_read_csv(dataset_dir, "movies.csv", ("movieId", "title", "genres")), start=2):
         raw_title = row["title"].strip()
         match = _YEAR.search(raw_title)
         genres = [] if row["genres"] == NO_GENRES_LISTED else row["genres"].split("|")
         movies.append({
-            "movielens_id": int(row["movieId"]),
+            "movielens_id": _integer(row["movieId"], "movies.csv", line, "movieId"),
             "title": _YEAR.sub("", raw_title) if match else raw_title,
             "raw_title": raw_title,
             "year": int(match.group(1)) if match else None,
@@ -102,10 +120,11 @@ def load_ratings(dataset_dir=DEFAULT_DATASET_DIR):
     for line, row in enumerate(rows, start=2):
         try:
             rating = float(row["rating"])
-            record = {"user_id": int(row["userId"]), "movielens_id": int(row["movieId"]),
-                      "rating": rating, "timestamp": int(row["timestamp"])}
         except ValueError:
-            raise ValueError(f"ratings.csv line {line} has a non-numeric value: {row}") from None
+            raise ValueError(f"ratings.csv line {line} has a non-numeric rating") from None
+        record = {"user_id": _integer(row["userId"], "ratings.csv", line, "userId"),
+                  "movielens_id": _integer(row["movieId"], "ratings.csv", line, "movieId"),
+                  "rating": rating, "timestamp": _integer(row["timestamp"], "ratings.csv", line, "timestamp", 0)}
         if not 0.5 <= rating <= 5.0:
             raise ValueError(f"ratings.csv line {line} has rating {rating} outside 0.5-5")
         ratings.append(record)
@@ -115,9 +134,9 @@ def load_ratings(dataset_dir=DEFAULT_DATASET_DIR):
 def load_movie_links(dataset_dir=DEFAULT_DATASET_DIR):
     """Read links.csv: movielens_id -> {tmdb_id, imdb_id}; unmapped entries keep None, never guessed."""
     links = {}
-    for row in _read_csv(dataset_dir, "links.csv", ("movieId", "imdbId", "tmdbId")):
+    for line, row in enumerate(_read_csv(dataset_dir, "links.csv", ("movieId", "imdbId", "tmdbId")), start=2):
         tmdb = row["tmdbId"].strip()
-        links[int(row["movieId"])] = {
+        links[_integer(row["movieId"], "links.csv", line, "movieId")] = {
             "tmdb_id": int(tmdb) if tmdb.isdigit() and int(tmdb) > 0 else None,
             "imdb_id": row["imdbId"].strip() or None,
         }

@@ -28,6 +28,11 @@ class LocalMovieStoreTests(unittest.TestCase):
             source="tmdb", fetched_at="2026-10-15T00:00:00+00:00",
         )
 
+    def test_keyword_query_on_empty_cache_returns_no_matches(self):
+        for field in ("include_keyword_ids", "exclude_keyword_ids"):
+            with self.subTest(field=field):
+                self.assertEqual(query_local_movies(self.path, MovieFilters(**{field: [2383]})).movies, [])
+
     def test_initialization_is_repeatable_and_preserves_saved_records(self):
         initialize_database(self.path)
         upsert_movies(self.path, [self.movie])

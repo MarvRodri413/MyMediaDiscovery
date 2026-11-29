@@ -222,3 +222,7 @@ __marimo__/
 # Per-device movie cache/database and downloaded MovieLens source files
 data/local/
 data/movielens/
+
+# Local implementation handoff and review notes
+/docs/evaluation-design.md
+/docs/evaluation-design-review-log.md
