@@ -58,9 +58,12 @@ python -m agent.agent_loop -p
 python -m agent.agent_loop --preferences
 ```
 
-The menu edits freshness importance, runtime, rating importance, and popularity
+The menu edits release freshness, runtime, rating importance, and popularity
 on a 1–10 scale. Every value starts at **No preference** (`null`). The menu shows each scale's
-direction: freshness means release recency; low rating importance means ratings
+direction: freshness 1 favors older releases and 10 favors newer releases; this
+changes the preferred direction, not just its importance. Intermediate values
+near the middle give a weaker old/new bias; use `clear` for no preference.
+Low rating importance means ratings
 have little influence. It does not mean preferring poorly rated movies.
 
 Enter `clear` to unset an individual value, `5` to reset all, `s` to save and exit,

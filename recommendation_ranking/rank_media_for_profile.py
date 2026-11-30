@@ -83,8 +83,13 @@ def _components(movie, settings, today):
         except (TypeError, ValueError):
             valid = False
         feature = max(0, 1 - (today - released).days / (FRESHNESS_YEARS * 365.25)) if valid else None
-        add("release_freshness", feature, {"release_date": movie.release_date}, {"release_date": valid},
-            weight=settings["release_freshness"] / 10, directional=False)
+        newer_preference = (settings["release_freshness"] - 1) / 9
+        # Blend old/new utility so low values reverse the preference, while
+        # high values still favor the newest release rather than a target year.
+        utility = ((1 - newer_preference) * (1 - feature) + newer_preference * feature
+                   if feature is not None else None)
+        add("release_freshness", utility, {"release_date": movie.release_date}, {"release_date": valid},
+            directional=False)
 
     if settings["runtime_preference"] is not None:
         valid = is_valid_runtime_minutes(movie.runtime_minutes)

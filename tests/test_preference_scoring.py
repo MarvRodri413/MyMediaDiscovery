@@ -33,22 +33,33 @@ class PreferenceScoringTests(unittest.TestCase):
         self.assertTrue(all(record.score is None and record.components == {} for record in result.scored_movies))
         self.assertEqual(result.rejected_movies[0].reasons, ["adult_excluded"])
 
-    def test_freshness_importance_always_favors_newer_release_dates(self):
+    def test_freshness_preference_reverses_direction_without_other_settings(self):
         old = replace(self.movie, tmdb_id=2, release_date="1980-01-01", fetched_at="2099-01-01")
         recent = replace(self.movie, tmdb_id=3, release_date="2025-02-17")
-        for importance in range(1, 11):
-            with self.subTest(importance=importance):
-                result = self.score([old, recent, self.movie], release_freshness=importance)
-                self.assertEqual(self.ids(result), [1, 3, 2])
-                self.assertEqual(result.scored_movies[0].components["release_freshness"]["weight"], importance / 10)
-                self.assertEqual(result.scored_movies[0].score, 100)
+        for preference in range(1, 11):
+            with self.subTest(preference=preference):
+                result = self.score([old, recent, self.movie], release_freshness=preference)
+                self.assertEqual(self.ids(result), [2, 3, 1] if preference <= 5 else [1, 3, 2])
+                self.assertTrue(all(item.components["release_freshness"]["weight"] == 1
+                                    for item in result.scored_movies))
+                by_id = {item.movie.tmdb_id: item for item in result.scored_movies}
+                self.assertAlmostEqual(by_id[1].score, 100 * (preference - 1) / 9)
+                self.assertAlmostEqual(by_id[2].score, 100 * (10 - preference) / 9)
 
-    def test_freshness_importance_changes_tradeoff_with_other_preferences(self):
+    def test_freshness_preference_combines_with_other_preferences(self):
         old_short = replace(self.movie, tmdb_id=2, release_date="1980-01-01", runtime_minutes=60)
         new_longer = replace(self.movie, runtime_minutes=100)
         movies = [old_short, new_longer]
         self.assertEqual(self.ids(self.score(movies, runtime_preference=1, release_freshness=1)), [2, 1])
         self.assertEqual(self.ids(self.score(movies, runtime_preference=1, release_freshness=10)), [1, 2])
+
+    def test_older_preference_cannot_override_an_explicit_release_date_limit(self):
+        old = replace(self.movie, tmdb_id=2, release_date="1980-01-01")
+        settings = {**default_preferences(), "release_freshness": 1}
+        result = score_candidates([old, self.movie], MovieFilters(release_date_from="2026-01-01"),
+                                  settings, as_of=TODAY)
+        self.assertEqual(self.ids(result), [1])
+        self.assertEqual(result.rejected_movies[0].reasons, ["released_before_minimum"])
 
     def test_freshness_eight_does_not_demote_obsession_below_older_releases(self):
         releases = ("2025-02-17", "2025-07-07", "2025-12-19", "2026-01-16", "2026-02-25", "2026-05-13")
