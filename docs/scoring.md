@@ -108,7 +108,7 @@ order with no hidden default score. Hard constraints always take precedence.
 
 | Component | Feature in 0–1 | Slider and weight |
 | --- | --- | --- |
-| Freshness | `max(0, 1 - age_days / (30 * 365.25))` | Newer releases always better; weight `release_freshness / 10` |
+| Freshness | `f = max(0, 1 - age_days / (30 * 365.25))` | 1 favors older, 10 favors newer; blend old/new utility, weight 1 |
 | Runtime | `(clamp(minutes, 60, 180) - 60) / 120` | 1 targets <=60 minutes, 10 targets >=180; weight 1 |
 | Popularity | `p / (p + 100)` | 1 targets lesser-known, 10 targets mainstream; weight 1 |
 | Rating | `(votes * average + 100 * 6) / (votes + 100) / 10` | Higher quality always better; weight `rating_importance / 10` |
@@ -119,11 +119,20 @@ Runtime clamps the positive integer length before division, so even very large
 integers use the long-runtime endpoint without overflow. Missing/invalid lengths
 retain their existing unavailable-component behavior.
 
-Freshness and rating importance control influence, not a target age or rating:
-1 never means preferring older or poorly rated movies. Null means no preference;
-1 gives the component little influence and 10 gives it full weight. With either
-as the only active component, changing its weight changes neither the normalized
-mean nor order; importance affects tradeoffs with other components.
+Freshness is an old/new preference, not an importance weight or a target year.
+With `t = (release_freshness - 1) / 9`, its utility is
+`(1 - t) * (1 - f) + t * f`. At 1, older movies score higher; at 10, newer
+movies score higher. Values 1-5 favor older releases and 6-10 favor newer ones,
+with weaker differences near the middle. Even at 8, the newest movie remains
+preferred to another otherwise identical older movie. Ages of 30 years or more
+share the oldest endpoint. Null alone means no preference. Existing saved values
+are read unchanged; this correction does not rewrite preferences or the cache.
+
+Rating importance controls influence, not a target rating: 1 never means preferring
+poorly rated movies. It gives the component little influence and 10 gives it full
+weight. With rating as the only active component, changing its weight changes
+neither the normalized mean nor order; importance affects tradeoffs with other
+components.
 The rating prior is a fixed
 quality-estimation policy (6/10 with 100 pseudo-votes), not fabricated public votes.
 At least one real vote is required; zero votes is a known absence of rating

@@ -57,6 +57,30 @@ class KeywordRetrievalTests(unittest.TestCase):
         self.detail_metadata = {}
         self.detail_failures = {}
 
+    def test_changing_saved_freshness_from_eight_to_one_changes_crime_results(self):
+        recent_ids, classic_ids = list(range(1, 6)), list(range(101, 106))
+        movies = [Movie(movie_id, f"Crime {movie_id}", adult=False, genre_ids=[80],
+                        release_date="2025-01-01" if movie_id in recent_ids else "1980-01-01",
+                        runtime_minutes=100)
+                  for movie_id in recent_ids + classic_ids]
+        upsert_movies(self.db, movies)
+        path = preferences.DEFAULT_PREFERENCES_PATH
+        settings = {**preferences.default_preferences(), "release_freshness": 8}
+        preferences.save_preferences(path, settings)
+        with patch.object(agent_filters, "get_filters_from_model", return_value={"include_genre_ids": [80]}), \
+                patch.object(agent_loop, "load_profile", return_value=new_profile()), \
+                redirect_stdout(io.StringIO()):
+            recent = agent_loop.run("Give me some criminal movies")
+            settings, revision = preferences.load_preferences_with_revision(path)
+            settings["release_freshness"] = 1
+            preferences.save_preferences(path, settings, expected_revision=revision)
+            saved = path.read_bytes()
+            classics = agent_loop.run("Give me some criminal movies")
+        self.assertEqual([movie["tmdb_id"] for movie in recent], recent_ids)
+        self.assertEqual([movie["tmdb_id"] for movie in classics], classic_ids)
+        self.assertEqual(path.read_bytes(), saved)
+        self.http.get.assert_not_called()
+
     def respond(self, url, *, params, timeout):
         path = url.removeprefix("https://api.themoviedb.org/3/")
         self.calls.append((path, dict(params)))

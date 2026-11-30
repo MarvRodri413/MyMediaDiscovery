@@ -16,7 +16,7 @@ from pathlib import Path
 DEFAULT_PREFERENCES_PATH = Path(__file__).resolve().parents[1] / "data/local/preferences.json"
 SCHEMA_VERSION = 2
 SLIDERS = {
-    "release_freshness": ("Freshness importance", "freshness has little influence", "prioritize recent releases"),
+    "release_freshness": ("Release freshness", "older releases", "very recent releases"),
     "runtime_preference": ("Runtime", "shorter movies", "longer movies"),
     "rating_importance": ("Rating importance", "ratings have little influence", "prioritize reliable high ratings"),
     "popularity_preference": ("Popularity", "lesser-known movies", "mainstream movies"),
