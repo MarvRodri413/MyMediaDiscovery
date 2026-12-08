@@ -4,7 +4,7 @@ get enough results. no model in here.
 """
 
 import sqlite3
-
+from media_data_sources.movie_source import get_excluded_movie_ids
 from httpx import HTTPError
 
 from agent.errors import AgentError
@@ -27,6 +27,14 @@ MAX_CACHED_PAGES = 3
 MAX_DETAIL_REQUESTS = 30
 MAX_POOL_SIZE = 60
 
+def _warn_or_raise(movie_id, error):
+    """Skip problems limited to one movie; re-raise other TMDB failures."""
+    if not isinstance(error, (MalformedMovieError, MovieSkippedError)) and error.status_code != 404:
+        raise error
+    if error.status_code == 404:
+        get_excluded_movie_ids().add(movie_id)
+        #hide it for the rest of this request
+    print(f"Warning: Skipping movie {movie_id}; it is unavailable, invalid, or excluded.")
 
 def enrich_candidates(movies, filters, preferences, *, attempted_detail_ids=None, attempted_keyword_ids=None):
     """Fill needed metadata within shared per-request budgets; reuse known-empty tags.
@@ -60,7 +68,8 @@ def enrich_candidates(movies, filters, preferences, *, attempted_detail_ids=None
             details.add(movie_id)
             try:
                 get_movie_details(movie_id, cache=True)
-            except (MalformedMovieError, MovieSkippedError):
+            except TMDBError as error:
+                _warn_or_raise(movie_id, error)
                 print(f"Warning: Skipping movie {movie_id}; its metadata is invalid or it is excluded.")
                 continue
             cached = get_movie_details(movie_id, source="local")
@@ -69,7 +78,8 @@ def enrich_candidates(movies, filters, preferences, *, attempted_detail_ids=None
             keywords.add(movie_id)
             try:
                 get_movie_keywords(movie_id, cache=True)
-            except (MalformedMovieError, MovieSkippedError):
+            except TMDBError as error:
+                _warn_or_raise(movie_id, error)
                 print(f"Warning: Skipping movie {movie_id}; its metadata is invalid or it is excluded.")
                 continue
             cached = get_movie_details(movie_id, source="local")
@@ -158,7 +168,8 @@ def _enrich_keywords(movies, attempted_ids, limit=MAX_KEYWORD_REQUESTS):
             attempted_ids.add(movie_id)
             try:
                 get_movie_keywords(movie_id, cache=True)
-            except (MalformedMovieError, MovieSkippedError):
+            except TMDBError as error:
+                _warn_or_raise(movie_id, error)
                 print(f"Warning: Skipping movie {movie_id}; its metadata is invalid or it is excluded.")
 
 
@@ -210,7 +221,8 @@ def fetch_more(filters, page, attempted_keyword_ids=None, *, preferences=None, a
         if cached["runtime_minutes"] is None:
             try:
                 get_movie_details(movie["tmdb_id"], cache=True)
-            except (MalformedMovieError, MovieSkippedError):
+            except TMDBError as error:
+                _warn_or_raise(movie["tmdb_id"], error)
                 print(f"Warning: Skipping movie {movie['tmdb_id']}; its metadata is invalid or it is excluded.")
                 continue
             cached = get_movie_details(movie["tmdb_id"], source="local")
