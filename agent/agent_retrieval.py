@@ -70,7 +70,6 @@ def enrich_candidates(movies, filters, preferences, *, attempted_detail_ids=None
                 get_movie_details(movie_id, cache=True)
             except TMDBError as error:
                 _warn_or_raise(movie_id, error)
-                print(f"Warning: Skipping movie {movie_id}; its metadata is invalid or it is excluded.")
                 continue
             cached = get_movie_details(movie_id, source="local")
         if (needs_keywords and cached is not None and cached.get("keyword_ids") is None
@@ -80,7 +79,6 @@ def enrich_candidates(movies, filters, preferences, *, attempted_detail_ids=None
                 get_movie_keywords(movie_id, cache=True)
             except TMDBError as error:
                 _warn_or_raise(movie_id, error)
-                print(f"Warning: Skipping movie {movie_id}; its metadata is invalid or it is excluded.")
                 continue
             cached = get_movie_details(movie_id, source="local")
         enriched.append(cached if cached is not None else movie)
@@ -170,7 +168,6 @@ def _enrich_keywords(movies, attempted_ids, limit=MAX_KEYWORD_REQUESTS):
                 get_movie_keywords(movie_id, cache=True)
             except TMDBError as error:
                 _warn_or_raise(movie_id, error)
-                print(f"Warning: Skipping movie {movie_id}; its metadata is invalid or it is excluded.")
 
 
 def _enrich_cached_keywords(filters, attempted_ids):
@@ -223,7 +220,6 @@ def fetch_more(filters, page, attempted_keyword_ids=None, *, preferences=None, a
                 get_movie_details(movie["tmdb_id"], cache=True)
             except TMDBError as error:
                 _warn_or_raise(movie["tmdb_id"], error)
-                print(f"Warning: Skipping movie {movie['tmdb_id']}; its metadata is invalid or it is excluded.")
                 continue
             cached = get_movie_details(movie["tmdb_id"], source="local")
         if filters.get("include_keyword_ids") or filters.get("exclude_keyword_ids"):
