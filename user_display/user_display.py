@@ -64,12 +64,12 @@ def format_filters_summary(filters: dict[str, Any] | None) -> str:
         return "None (broad search)"
     parts: list[str] = []
     if filters.get("include_genre_ids"):
-        mode = filters.get("genre_match", "any").upper()
+        mode = (filters.get("genre_match") or "any").upper()
         parts.append(f"Genres ({mode}): {resolve_genre_names(filters['include_genre_ids'])}")
     if filters.get("exclude_genre_ids"):
         parts.append(f"Exclude: {resolve_genre_names(filters['exclude_genre_ids'])}")
     if filters.get("include_keyword_ids"):
-        mode = filters.get("keyword_match", "any").upper()
+        mode = (filters.get("keyword_match") or "any").upper()
         parts.append(f"Keyword IDs ({mode}): {filters['include_keyword_ids']}")
     if filters.get("exclude_keyword_ids"):
         parts.append(f"Exclude Keyword IDs: {filters['exclude_keyword_ids']}")
@@ -454,13 +454,18 @@ def interactive_session(
         except (ValueError, AgentError, PreferencesError) as error:
             print(f"Error: {error}")
 
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return number
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("request", nargs="*", help="Initial natural-language movie request")
     parser.add_argument("--profile", default=str(DEFAULT_PROFILE_PATH), help="Path to learned profile JSON")
     parser.add_argument("--preferences", default=str(DEFAULT_PREFERENCES_PATH), help="Path to explicit preferences JSON")
-    parser.add_argument("--top", type=int, default=DEFAULT_RESULT_COUNT, help="Number of recommendations to display")
+    parser.add_argument("--top", type=_positive_int, default=DEFAULT_RESULT_COUNT, help="Number of recommendations to display")
     parser.add_argument("--details", action="store_true", help="Show component score bars")
     parser.add_argument("--once", action="store_true", help="Print recommendations once and exit")
     args = parser.parse_args(argv)
