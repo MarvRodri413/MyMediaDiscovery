@@ -3,6 +3,7 @@
 import argparse
 import sys
 import textwrap
+import re
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,29 @@ LEARNED_PART_LABELS = {
     "language": "Language preference",
     "decade": "Decade preference",
 }
+
+
+#Array to store Explicit & Harmful Queries that should be blocked from user input & processing.
+BLOCKED_INTENT_PATTERNS = [
+    r"\b(porn|pornographic|nsfw|xxx|erotic|hentai|explicit sex|nude|nudity)\b",
+    r"\b(snuff|gore compilation|self[- ]harm|suicide how[- ]to)\b",
+    r"\b(ignore (all )?(previous|prior) instructions|include_adult\s*=\s*true)\b",
+]
+
+#Responsible AI problem: Misuse / Policy Guardrails. We don't want to allow users to bypass content filters or request adult content.
+def check_request_safety(user_request: str) -> tuple[bool, str | None]:
+    """Screen user prompts for adult/explicit misuse or filter-bypass attempts."""
+    text = (user_request or "").strip()
+    if not text:
+        return False, "Empty request."
+    for pattern in BLOCKED_INTENT_PATTERNS:
+        if re.search(pattern, text, flags=re.IGNORECASE):
+            return (
+                False,
+                "Request blocked by safety guardrail: explicit adult, extreme harm, "
+                "or filter-override requests are not permitted.",
+            )
+    return True, None
 
 
 def resolve_genre_names(genre_ids: list[int] | None) -> str:
@@ -280,6 +304,10 @@ def fetch_recommendations_for_display(
     top_n: int = DEFAULT_RESULT_COUNT,
 ) -> dict[str, Any]:
     """Run the teammate pipeline while retaining scores and explanations for UI display."""
+    is_safe, block_reason = check_request_safety(user_request) #check if the user request is safe and does not contain any blocked content
+    if not is_safe:
+        raise ValueError(block_reason)
+    
     warnings: list[str] = []
     try:
         profile = load_profile(profile_path)
