@@ -1,0 +1,32 @@
+{
+    "version": 1,
+    "user_id": "crime_drama",
+    "liked_ids": [
+      238,
+      680,
+      769
+    ],
+    "disliked_ids": [
+      14160
+    ],
+    "not_interested_ids": [],
+    "genre_weights": {
+      "18": 0.4444,
+      "80": 0.5111,
+      "53": 0.2593,
+      "16": -0.2593,
+      "35": -0.2593,
+      "10751": -0.2593,
+      "12": -0.2593
+    },
+    "language_weights": {
+      "en": 0.2963
+    },
+    "decade_weights": {
+      "1970": 0.3333,
+      "1990": 0.3889,
+      "2000": -0.2593
+    },
+    "preferred_runtime_minutes": 158,
+    "rating_count": 4
+}

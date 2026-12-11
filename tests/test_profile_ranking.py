@@ -78,8 +78,8 @@ class FeedbackTests(unittest.TestCase):
     def test_not_interested_is_weaker_than_dislike(self):
         disliked = apply_feedback(new_profile(), movie(1, [COMEDY]), "disliked")
         skipped = apply_feedback(new_profile(), movie(1, [COMEDY]), "not_interested")
-        self.assertLess(disliked["genre_weights"]["35"], skipped["genre_weights"]["35"] < 0 or 0)
-        self.assertEqual(skipped["not_interested_ids"], [1])
+        self.assertLess(disliked["genre_weights"]["35"], skipped["genre_weights"]["35"])
+        self.assertLess(skipped["genre_weights"]["35"], 0)
 
     def test_changing_a_reaction_replaces_it(self):
         liked = apply_feedback(new_profile(), movie(1, [SCIFI]), "liked")

@@ -9,6 +9,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
+from user_profile.profile_reader import new_profile
 
 from agent import agent_loop
 from user_profile import preferences
@@ -239,6 +240,7 @@ with TemporaryDirectory() as directory:
         candidates = [{"tmdb_id": movie_id} for movie_id in [6, 3, 2, 8, 4, 9]]
         with patch("agent.agent_filters.get_filters_from_model", return_value=filters), \
                 patch("agent.agent_retrieval.find_movies", return_value=candidates) as retrieve, \
+                patch.object(agent_loop, "load_profile", return_value=new_profile()), \
                 patch.object(preferences, "load_preferences", return_value=preferences.default_preferences()) as load, redirect_stdout(io.StringIO()):
             self.assertEqual(agent_loop.run("horror under two hours"), candidates[:5])
         retrieve.assert_called_once_with(filters)
