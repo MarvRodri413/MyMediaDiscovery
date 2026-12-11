@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyMediaDiscovery</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e2e0d8;
+    --accent: #2f5d50; --accent-ink: #ffffff; --good: #2f7d4f; --bad: #a8432f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151716; --panel: #1f2220; --ink: #ecebe6; --muted: #9a9a96; --line: #343835;
+            --accent: #6fb39f; --accent-ink: #10201b; --good: #6fc08f; --bad: #e08a74; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { padding: 20px 16px 8px; max-width: 900px; margin: 0 auto; }
+  h1 { font-size: 1.4rem; margin: 0; }
+  .sub { color: var(--muted); margin: 4px 0 0; }
+  main { max-width: 900px; margin: 0 auto; padding: 8px 16px 48px; }
+  .hidden { display: none !important; }
+  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-top: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .pick { text-align: left; cursor: pointer; font: inherit; color: inherit; }
+  .pick:hover, .pick:focus-visible { border-color: var(--accent); outline: none; }
+  .pick h2 { margin: 0 0 6px; font-size: 1.05rem; }
+  .pick p { margin: 4px 0; font-size: .9rem; color: var(--muted); }
+  .tag { display: inline-block; font-size: .75rem; border: 1px solid var(--line); border-radius: 99px;
+         padding: 1px 8px; margin-right: 4px; color: var(--muted); }
+  .bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 16px; margin-top: 8px; }
+  .bar strong { font-size: 1rem; }
+  .bar .grow { flex: 1; min-width: 200px; font-size: .9rem; color: var(--muted); }
+  button { font: inherit; border-radius: 8px; border: 1px solid var(--line); background: var(--panel);
+           color: var(--ink); padding: 6px 12px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: wait; }
+  #log { display: flex; flex-direction: column; gap: 12px; margin: 16px 0; }
+  .you { align-self: flex-end; background: var(--accent); color: var(--accent-ink); padding: 8px 14px;
+         border-radius: 14px 14px 2px 14px; max-width: 80%; }
+  .note { color: var(--muted); font-size: .9rem; }
+  .warn { color: var(--bad); font-size: .9rem; }
+  .movie h3 { margin: 0; font-size: 1.05rem; }
+  .movie .meta { color: var(--muted); font-size: .85rem; margin: 2px 0 8px; }
+  .movie .fit { float: right; font-weight: 600; color: var(--accent); }
+  .movie .why { font-size: .9rem; margin: 6px 0; }
+  .movie .overview { font-size: .9rem; color: var(--muted); margin: 6px 0 10px; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .actions .done { color: var(--good); font-size: .85rem; }
+  form { display: flex; gap: 8px; position: sticky; bottom: 0; padding: 12px 0; background: var(--bg); }
+  input[type=text] { flex: 1; font: inherit; padding: 10px 12px; border-radius: 8px;
+                     border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+  input[type=text]:focus-visible { outline: 2px solid var(--accent); }
+  @media (max-width: 480px) { header, main { padding-left: 12px; padding-right: 12px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>MyMediaDiscovery</h1>
+</header>
+<main>
+  <!-- Page 1: pick a sample profile or a blank new user -->
+  <section id="picker">
+    <div class="grid" id="profiles" aria-live="polite">Loading profiles...</div>
+    <p class="note">Sample profiles come with saved likes and dislikes. "New user" starts with none,
+      so you can compare how recommendations change.</p>
+  </section>
+
+  <!-- Page 2: chat -->
+  <section id="chat" class="hidden">
+    <div class="card bar">
+      <strong id="who"></strong>
+      <span class="grow" id="taste"></span>
+      <button id="reset" type="button">Start over</button>
+      <button id="switch" type="button">Switch profile</button>
+    </div>
+    <div id="log" aria-live="polite"></div>
+    <form id="ask">
+      <input type="text" id="q" maxlength="500" autocomplete="off"
+             placeholder="e.g. a funny movie under two hours" aria-label="Describe the movie you want">
+      <button class="primary" id="send" type="submit">Ask</button>
+    </form>
+  </section>
+</main>
+
+<script>
+"use strict";
+// Everything from the server is added with textContent (never innerHTML), so movie text can't inject HTML.
+let current = null;  // the profile id for this browser session
+
+function el(tag, attrs, ...kids) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (key === "class") node.className = value; else node.setAttribute(key, value);
+  }
+  for (const kid of kids) node.append(kid);
+  return node;
+}
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+  };
+  const response = await fetch(path, options);
+  const data = await response.json().catch(() => ({error: "The server sent an unreadable reply."}));
+  if (!response.ok) throw new Error(data.error || "Request failed.");
+  return data;
+}
+
+function describe(profile) {
+  if (!profile.reactions) return "No saved reactions yet.";
+  const parts = [`${profile.likes} liked, ${profile.dislikes} disliked`];
+  if (profile.favorite_genres.length) parts.push("likes " + profile.favorite_genres.join(", "));
+  if (profile.avoided_genres.length) parts.push("avoids " + profile.avoided_genres.join(", "));
+  return parts.join(" · ");
+}
+
+async function loadProfiles() {
+  const box = document.getElementById("profiles");
+  try {
+    const {profiles} = await api("/api/profiles");
+    box.replaceChildren(...profiles.map(profile => {
+      const card = el("button", {class: "card pick", type: "button"},
+        el("h2", {}, profile.label), el("p", {}, describe(profile)));
+      if (profile.preferred_runtime_minutes)
+        card.append(el("span", {class: "tag"}, `~${profile.preferred_runtime_minutes} min`));
+      card.addEventListener("click", () => begin(profile.id));
+      return card;
+    }));
+  } catch (error) {
+    box.textContent = "Could not load profiles: " + error.message;
+  }
+}
+
+function showTaste(profile) {
+  document.getElementById("who").textContent = profile.label;
+  document.getElementById("taste").textContent = describe(profile);
+}
+
+async function begin(id) {
+  try {
+    const profile = await api("/api/session", {profile: id});
+    current = id;
+    showTaste(profile);
+    document.getElementById("log").replaceChildren(el("p", {class: "note"},
+      id === "new" ? "You are a new user, so results come back in plain retrieval order until you react to movies."
+                   : "Results will be ranked using this profile's saved likes and dislikes."));
+    document.getElementById("picker").classList.add("hidden");
+    document.getElementById("chat").classList.remove("hidden");
+    document.getElementById("q").focus();
+  } catch (error) {
+    document.getElementById("profiles").append(el("p", {class: "warn"}, error.message));
+  }
+}
+
+function movieCard(movie) {
+  const details = [movie.year, movie.runtime_minutes && movie.runtime_minutes + " min", movie.language,
+    movie.tmdb_rating != null && `TMDB ${movie.tmdb_rating.toFixed(1)}/10`].filter(Boolean).join(" · ");
+  const status = el("span", {class: "done"});
+  const card = el("article", {class: "card movie"});
+  if (movie.fit_percent != null) card.append(el("span", {class: "fit"}, movie.fit_percent + "% fit"));
+  card.append(el("h3", {}, movie.title), el("div", {class: "meta"}, movie.genres + (details ? " · " + details : "")));
+  if (movie.reasons.length) card.append(el("div", {class: "why"}, "Why: " + movie.reasons.join("; ")));
+  if (movie.overview) card.append(el("div", {class: "overview"}, movie.overview));
+  const actions = el("div", {class: "actions"});
+  for (const [label, action] of [["Like", "liked"], ["Dislike", "disliked"], ["Not interested", "not_interested"]]) {
+    const button = el("button", {type: "button"}, label);
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        const result = await api("/api/feedback", {profile: current, movie_id: movie.tmdb_id, action});
+        status.textContent = "Saved: " + label.toLowerCase() + ". Ask again to see the effect.";
+        showTaste(result.profile);
+      } catch (error) { status.textContent = error.message; status.className = "warn"; }
+      button.disabled = false;
+    });
+    actions.append(button);
+  }
+  actions.append(status);
+  card.append(actions);
+  return card;
+}
+
+document.getElementById("ask").addEventListener("submit", async event => {
+  event.preventDefault();
+  const input = document.getElementById("q"), send = document.getElementById("send"), log = document.getElementById("log");
+  const text = input.value.trim();
+  if (!text) return;
+  log.append(el("div", {class: "you"}, text));
+  input.value = ""; send.disabled = true; input.disabled = true;
+  const waiting = el("p", {class: "note"}, "Finding and ranking movies (the language model can take a little while)...");
+  log.append(waiting);
+  const started = Date.now();
+  const timer = setInterval(() => {
+    waiting.textContent = `Finding and ranking movies... ${Math.floor((Date.now() - started) / 1000)}s ` +
+      "(the language model can take a little while)";
+  }, 1000);
+  try {
+    const result = await api("/api/recommend", {profile: current, request: text});
+    waiting.remove();
+    log.append(el("p", {class: "note"}, `Filters: ${result.filters}  |  Ranking: ${result.ranking_mode}`));
+    for (const warning of result.warnings) log.append(el("p", {class: "warn"}, "Warning: " + warning));
+    if (!result.items.length) log.append(el("p", {}, "No matching movies. Try loosening the genre, runtime or year."));
+    for (const movie of result.items) log.append(movieCard(movie));
+    showTaste(result.profile);
+  } catch (error) {
+    waiting.remove();
+    log.append(el("p", {class: "warn"}, "Error: " + error.message));
+  } finally {
+    clearInterval(timer);
+  }
+  send.disabled = false; input.disabled = false; input.focus();
+  log.lastElementChild.scrollIntoView({block: "nearest"});
+});
+
+document.getElementById("reset").addEventListener("click", () => begin(current));
+document.getElementById("switch").addEventListener("click", () => {
+  document.getElementById("chat").classList.add("hidden");
+  document.getElementById("picker").classList.remove("hidden");
+  loadProfiles();
+});
+
+loadProfiles();
+</script>
+</body>
+</html>
