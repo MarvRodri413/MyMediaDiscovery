@@ -1,7 +1,6 @@
 """One JSON command-line interface over the existing movie data functions.
 
 Run from the project root: python -m agent_tools.media --help
-Command descriptions and examples for the agent live in agent/tools.yaml.
 """
 
 import argparse

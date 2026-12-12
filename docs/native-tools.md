@@ -67,7 +67,7 @@ constraint (including allowed options for enum errors). Unknown tool names raise
 `ValueError`. Existing model checks handle semantic constraints, and service
 errors propagate unchanged. The harness should report errors as tool messages
 and bound correction attempts. Successful results retain their existing format.
-The registry does not automatically modify mini-swe-agent's default bash tool.
+
 Remote tools load `TMDB_API_KEY` only when called. Local query/filter tools need
 no API credentials. Optional `cache=True` saves remote metadata in the local
 SQLite cache; local cache misses do not automatically trigger TMDB requests.

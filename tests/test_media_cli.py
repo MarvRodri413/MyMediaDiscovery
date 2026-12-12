@@ -278,19 +278,6 @@ class MediaCLITests(unittest.TestCase):
             self.assertEqual(result["error"]["status_code"], 401)
             client.close.assert_called_once()
 
-    def test_catalog_examples_and_flags_match_cli(self):
-        catalog = yaml.safe_load((PROJECT_ROOT / "agent" / "tools.yaml").read_text())
-        parser = build_parser()
-        commands = next(action for action in parser._actions if action.dest == "command").choices
-        self.assertEqual(set(commands), {tool["name"] for tool in catalog["tools"]})
-        for tool in catalog["tools"]:
-            with self.subTest(tool=tool["name"]):
-                words = shlex.split(tool["example"])
-                self.assertEqual(words[:3], ["python", "-m", "agent_tools.media"])
-                args = parser.parse_args(words[3:])
-                self.assertEqual(args.command, tool["name"])
-                for flag in tool["arguments"]:
-                    self.assertIn(flag, commands[tool["name"]]._option_string_actions)
 
     def test_module_is_executable_with_no_tmdb_key_for_local_lookup(self):
         result = subprocess.run([

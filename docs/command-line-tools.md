@@ -23,10 +23,6 @@ The `genres` command works offline and returns the same supported catalog as
 the native tool. Keep using `--filters` JSON for combined criteria; unknown or
 duplicate genre IDs return a JSON error with exit code 2 before data access.
 
-The optional shell-command catalog in `agent/tools.yaml` documents the CLI
-commands and JSON filter fields. Native function calling uses the schemas in
-`agent_tools/native_tools.py` directly; it does not load the shell catalog.
-
 Remote results are cached only with `--cache`. SQLite storage is created on first
 use at `data/local/media.sqlite3` and is ignored by Git. Use `--db` to select another
 local database. The tools do not automatically switch sources or relax filters;

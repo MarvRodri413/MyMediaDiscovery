@@ -3,6 +3,7 @@
 #   bash demo.sh setup              install packages, download the model, check TMDB
 #   bash demo.sh loop ["request"]   run the agent loop
 #   bash demo.sh ui ["request"]     run the terminal display with the demo profile
+#   bash demo.sh web                start the web page at http://127.0.0.1:8000
 
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 
@@ -30,8 +31,11 @@ case "$mode" in
       --preferences data/local/demo_preferences.json \
       "$request"
     ;;
+  web)
+    python -m web.server
+    ;;
   *)
-    echo 'Usage: bash demo.sh setup | loop ["request"] | ui ["request"]'
+    echo 'Usage: bash demo.sh setup | loop ["request"] | ui ["request"] | web'
     exit 1
     ;;
 esac

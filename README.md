@@ -100,5 +100,4 @@ It compares our ranking against popularity and random guessing. Higher is better
 - [Native tools](docs/native-tools.md): tools exposed to the language model
 - [Command-line tools](docs/command-line-tools.md): `python -m agent_tools.media` commands
 - [Scoring](docs/scoring.md): how scores are calculated
-- [Test Runs](docs/test-running.md): the original demo runner
 - [Web interface](docs/web-interface.md): how the web page works and what it reuses
