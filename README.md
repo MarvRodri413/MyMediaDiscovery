@@ -25,8 +25,6 @@ cp .env.example .env               # then add your key: TMDB_API_KEY=...
 ollama pull qwen3:8b               # make sure Ollama is running
 ```
 
-Never commit `.env`. It is already in `.gitignore`.
-
 ## Run it
 
 Web page:
@@ -72,7 +70,7 @@ unzip it into `data/movielens/ml-latest-small/`, then run:
 python -m recommendation_ranking.score_recommendations_against_movielens --k 10
 ```
 
-It compares our ranking against popularity and random guessing. Higher is better.
+It compares our ranking against popularity and random guessing. The higher it is the better.
 
 ## Folders
 
